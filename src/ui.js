@@ -1,0 +1,890 @@
+import {
+  ALGORITHM_VERSION,
+  CASE_FLAG_GLOSS,
+  DELIVERED_CAPABILITIES,
+  FUTURE_CAPABILITIES,
+  LIMITS,
+  PROPOSAL_ANIMATION,
+  ROW_FLAG_GLOSS,
+  analyzeCsvText,
+  buildReport,
+  decodeUtf8,
+  digestSha256,
+  formatDurationValue,
+  rejection,
+  rowMatchesFilter,
+  serializeEventsCsv,
+  stringifyReport,
+} from "./engine.js";
+
+export function autoplayAllowed(reducedMotion) {
+  return reducedMotion !== true;
+}
+
+export function mountEvidenceBox(doc, env) {
+  const app = doc.getElementById("app");
+  if (!app) throw new Error("missing #app");
+  const view = doc.defaultView;
+  const media = view.matchMedia("(prefers-reduced-motion: reduce)");
+  const state = {
+    token: 0,
+    pending: null,
+    analysis: null,
+    meta: null,
+    sha: null,
+    highlight: new Set(),
+    cursor: 0,
+    proposalCursor: 0,
+    timer: null,
+    playing: false,
+    reduced: media.matches,
+    lastUrl: null,
+    progress: null,
+    observedNodes: [],
+    proposalNodes: [],
+  };
+
+  const h = (tag, props = {}, kids = []) => {
+    const node = doc.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+      if (value == null || value === false || key === "on") continue;
+      if (key === "text") node.textContent = String(value);
+      else node.setAttribute(key, String(value));
+    }
+    if (props.on) {
+      for (const [type, fn] of Object.entries(props.on)) node.addEventListener(type, fn);
+    }
+    for (const kid of kids) {
+      if (kid == null || kid === false) continue;
+      node.append(kid.nodeType ? kid : doc.createTextNode(String(kid)));
+    }
+    return node;
+  };
+
+  const top = h("header", { class: "top wrap" }, [
+    h("div", { text: "FDE Evidence Box" }),
+    h("div", { text: "BOX-W01 · 离线只读" }),
+  ]);
+  const hero = h("section", { class: "hero wrap" }, [
+    h("div", {}, [
+      h("p", { class: "kicker", text: "规则计算 · 不是模型" }),
+      h("h1", { text: "报价事件证据盒" }),
+      h("p", { class: "lede", text: "导入一份事件表，查看原文、质量旗标，以及时间戳能够支持的间隔。间隔旁边写着个案分母。这一页不补全缺失活动，也不给出收益数字。" }),
+    ]),
+    h("div", {}, [
+      h("div", { class: "rail", "aria-hidden": "true" }, [
+        h("span", { class: "rail-line" }),
+        h("span", { class: "rail-dot" }),
+        h("span", { class: "rail-caption", text: "页眉上的移动只是装饰，不是这份数据的测量。" }),
+      ]),
+      h("div", { class: "badges", id: "capability-badges" }),
+    ]),
+  ]);
+  const banner = h("p", { class: "banner wrap", text: "内嵌示例是合成的工业装备报价事件，不是客户档案。用户自行选择的文件不会被当成已经证实的业务收益。本页不扫描文件夹，不自动读取磁盘，不联网。" });
+  const panel = h("section", { class: "panel wrap", id: "import-panel" });
+  const errorBox = h("div", { class: "error wrap", id: "error-box", role: "alert" });
+  const status = h("p", { class: "status wrap", id: "status-line", role: "status", text: "还没有导入。" });
+  const results = h("div", { id: "results" });
+  results.hidden = true;
+  const future = h("section", { class: "wrap section", id: "future-section" });
+  const footer = h("footer", { class: "footer wrap", id: "algorithm-version" });
+  app.append(top, hero, banner, panel, errorBox, status, results, future, footer);
+  if (state.reduced) doc.body.classList.add("reduce-motion");
+  media.addEventListener("change", () => {
+    state.reduced = media.matches;
+    doc.body.classList.toggle("reduce-motion", state.reduced);
+    if (state.reduced) stopPlayback();
+  });
+
+  const badges = hero.querySelector("#capability-badges");
+  badges.append(
+    h("span", { class: "badge solid", text: "合成样本只指标记的示例" }),
+    h("span", { class: "badge rules", text: "规则计算 · 已交付" }),
+    h("span", { class: "badge future", text: "模型推断 · 未交付" }),
+  );
+
+  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain" });
+  const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
+  const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
+  const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
+  const clearButton = h("button", { id: "clear-session", class: "secondary", type: "button", text: "清除本会话" });
+  const choice = h("p", { id: "choice-line", text: "尚未选择文件，也没有准备样本。内容尚未读取。" });
+  panel.append(
+    h("p", { class: "index", text: "01  导入" }),
+    h("h2", { text: "选择一份 CSV" }),
+    h("p", { text: `上限 ${LIMITS.maxFileBytes} 字节、${LIMITS.maxDataRows} 行、每字段 ${LIMITS.maxFieldChars} 个 Unicode 码位。超过上限会整份拒绝，不截断后继续算。编码需为 UTF-8，可带 BOM，字段可用引号。` }),
+    h("div", { class: "grid-2" }, [
+      h("div", {}, [h("p", { text: "从本机选择。选择本身不会读取内容。" }), fileInput, choice]),
+      h("div", {}, [h("p", { text: "或使用随页面内嵌的合成样本。准备之后仍要确认。" }), armSample]),
+    ]),
+    h("label", { class: "check" }, [checkbox, h("span", { text: "我有权在这一次导入中使用所选内容。确认只留在当前页面内存里；清除后，或下一次导入前，都要重新确认。" })]),
+    h("div", { class: "actions" }, [importButton, clearButton]),
+  );
+
+  const summary = h("div", { id: "summary" });
+  const statements = h("div", { class: "split", id: "statements" });
+  const chips = h("div", { class: "chips", id: "flag-chips" });
+  const filters = h("div", { class: "filters" });
+  const caseFilter = h("select", { id: "case-filter" });
+  const flagFilter = h("select", { id: "flag-filter" });
+  const flaggedOnly = h("input", { id: "flagged-only", type: "checkbox" });
+  const textFilter = h("input", { id: "text-filter", type: "text", spellcheck: "false", placeholder: "原文子串，区分大小写" });
+  filters.append(
+    caseFilter,
+    flagFilter,
+    h("label", { class: "check" }, [flaggedOnly, h("span", { text: "只看有旗标的行" })]),
+    textFilter,
+    h("span", { id: "visible-count" }),
+  );
+  const detail = h("div", { class: "detail", id: "event-detail" }, [h("p", { text: "选择一行查看原文。" })]);
+  const tableScroll = h("div", { class: "table-scroll" });
+  const table = h("table", { id: "event-table" });
+  const caption = h("caption", { text: "原始事件表。行序是文件顺序。时间顺序只在下方个案路径里使用。高亮来自你点过的证据，不是责任认定。列较多时可横向滚动。" });
+  const thead = h("thead");
+  const headRow = h("tr");
+  for (const label of ["#", "个案", "活动", "原始时间", "UTC", "角色", "来源", "证据编号", "旗标"]) {
+    headRow.append(h("th", { text: label, scope: "col" }));
+  }
+  thead.append(headRow);
+  const tbody = h("tbody");
+  table.append(caption, thead, tbody);
+  tableScroll.append(table);
+  const caseList = h("div", { class: "cases", id: "case-list" });
+  const bottleneck = h("div", { class: "bottleneck", id: "bottleneck" });
+  const theater = h("section", { class: "theater", id: "theater", tabindex: "0" });
+  const observedStage = h("div", { class: "stage", id: "observed-stage" });
+  const proposalStage = h("div", { class: "stage", id: "proposal-stage" });
+  const observedLabel = h("p", { id: "observed-step-label" });
+  const proposalLabel = h("p", { id: "proposal-step-label" });
+  const playButton = h("button", { id: "play-toggle", type: "button", text: "播放", "aria-pressed": "false" });
+  const stepBack = h("button", { id: "step-back", type: "button", text: "上一步" });
+  const stepForward = h("button", { id: "step-forward", type: "button", text: "下一步" });
+  const speed = h("select", { id: "speed", "aria-label": "速度" });
+  for (const [value, label] of [["0.5", "0.5×"], ["1", "1×"], ["2", "2×"]]) {
+    const option = h("option", { value, text: label });
+    if (value === "1") option.setAttribute("selected", "selected");
+    speed.append(option);
+  }
+  const theaterCase = h("select", { id: "theater-case", class: "case-picker", "aria-label": "回放个案" });
+  theater.append(
+    h("p", { class: "index", text: "05  回放与提案" }),
+    h("h2", { text: "观测回放，以及一张提案图" }),
+    h("div", { class: "transport" }, [theaterCase, playButton, stepBack, stepForward, speed]),
+    h("div", { class: "stages" }, [
+      h("div", {}, [h("h3", { text: "观测" }), observedStage, observedLabel]),
+      h("div", {}, [h("h3", { text: "提案 · 不是观测改善" }), proposalStage, proposalLabel]),
+    ]),
+    h("p", { class: "proposal-note", text: PROPOSAL_ANIMATION.note }),
+    h("p", { class: "muted", text: "焦点在这个深色区域时：空格播放或暂停，左右方向键逐步，Home / End 到两端。减少动态时不自动播放。" }),
+  );
+  const exportJson = h("button", { id: "export-json", type: "button", text: "下载 JSON 报告", disabled: "disabled" });
+  const exportCsv = h("button", { id: "export-csv", class: "secondary", type: "button", text: "下载消毒后的 CSV", disabled: "disabled" });
+  const shaStatus = h("p", { id: "sha256-status", class: "mono", text: "尚未计算。" });
+  const inputKind = h("p", { id: "input-kind", text: "尚未载入。" });
+  const reportPreview = h("pre", { id: "report-preview", class: "mono" });
+  reportPreview.hidden = true;
+
+  results.append(
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "02  原文与旗标" }),
+      h("h2", { text: "这次导入看到了什么" }),
+      inputKind,
+      summary,
+      statements,
+      h("p", { id: "clock-note", text: "持续时间是绝对时刻之差。单位写在数字旁边。1 天 = 86400000 毫秒，不是工作日。原始时间不会按浏览器时区改写。" }),
+      chips,
+      filters,
+      detail,
+      tableScroll,
+    ]),
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "03  个案路径" }),
+      h("h2", { text: "只把能排序的记录连起来" }),
+      h("p", { text: "少数文件不能说明整条工作流已经被理解。没出现的活动留空，不补。" }),
+      caseList,
+    ]),
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "04  间隔与分母" }),
+      h("h2", { text: "已知活动之间的等待" }),
+      h("p", { text: "下面两张卡片是描述性排序。它们不指出谁造成了等待。" }),
+      bottleneck,
+    ]),
+    h("div", { class: "wrap" }, [theater]),
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "06  导出" }),
+      h("h2", { text: "报告留在本机" }),
+      h("div", { class: "actions" }, [exportJson, exportCsv]),
+      h("p", { text: "SHA-256 只在 crypto.subtle 可用时计算。不可用就写 unavailable，不另造一个哈希。" }),
+      shaStatus,
+      reportPreview,
+    ]),
+  );
+
+  future.append(
+    h("p", { class: "index", text: "未交付" }),
+    h("h2", { text: "这些能力不在这一页里" }),
+  );
+  const futureGrid = h("div", { class: "future" });
+  for (const item of FUTURE_CAPABILITIES) {
+    futureGrid.append(h("div", {}, [
+      h("strong", { text: item.label }),
+      h("p", { text: "未交付。本原型没有实现它。" }),
+    ]));
+  }
+  for (const item of DELIVERED_CAPABILITIES) {
+    futureGrid.append(h("div", {}, [
+      h("strong", { text: item.label }),
+      h("p", { text: "已交付，方法是规则。" }),
+    ]));
+  }
+  future.append(futureGrid);
+  footer.textContent = `算法 ${ALGORITHM_VERSION}。模型未使用。清除会丢掉本次导入，不写入浏览器存储。`;
+
+  function setStatus(text) { status.textContent = text; }
+  function syncImportButton() { importButton.disabled = !(checkbox.checked && state.pending); }
+
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+    state.pending = file ? { type: "file", file } : null;
+    checkbox.checked = false;
+    syncImportButton();
+    choice.textContent = file ? `已选择 ${file.name}（${file.size} 字节）。尚未读取内容。` : "尚未选择文件。内容尚未读取。";
+    setStatus(choice.textContent);
+  });
+  armSample.addEventListener("click", () => {
+    state.pending = { type: "sample" };
+    fileInput.value = "";
+    checkbox.checked = false;
+    syncImportButton();
+    choice.textContent = "已准备内嵌合成样本。尚未分析。";
+    setStatus(choice.textContent);
+  });
+  checkbox.addEventListener("change", syncImportButton);
+  importButton.addEventListener("click", () => { onImport().catch((error) => showFailure(error)); });
+  clearButton.addEventListener("click", clearSession);
+  caseFilter.addEventListener("change", renderTable);
+  flagFilter.addEventListener("change", renderTable);
+  flaggedOnly.addEventListener("change", renderTable);
+  textFilter.addEventListener("input", renderTable);
+  playButton.addEventListener("click", togglePlay);
+  stepBack.addEventListener("click", () => userStep(-1));
+  stepForward.addEventListener("click", () => userStep(1));
+  speed.addEventListener("change", () => { if (state.playing) startTimer(); });
+  theaterCase.addEventListener("change", () => {
+    stopPlayback();
+    state.cursor = 0;
+    buildObserved();
+    updatePlaybackLabels();
+  });
+  theater.addEventListener("keydown", onTheaterKey);
+  exportJson.addEventListener("click", () => {
+    if (!state.analysis || !state.meta) return;
+    const text = currentReportText();
+    reportPreview.hidden = false;
+    reportPreview.textContent = text;
+    downloadText("fde-evidence-box-report.json", "application/json;charset=utf-8", text);
+  });
+  exportCsv.addEventListener("click", () => {
+    if (!state.analysis || !state.analysis.rows.length) return;
+    downloadText("fde-evidence-box-events-sanitized.csv", "text/csv;charset=utf-8", serializeEventsCsv(state.analysis.rows));
+  });
+
+  function showFailure(error) {
+    errorBox.textContent = error && error.message ? String(error.message) : "读取失败。";
+    setStatus("读取失败。");
+  }
+
+  async function onImport() {
+    if (!checkbox.checked || !state.pending) return;
+    const token = ++state.token;
+    const pending = state.pending;
+    stopPlayback();
+    errorBox.textContent = "";
+    setStatus("正在读取。");
+    const loaded = await loadPending(pending, token);
+    if (!loaded || token !== state.token) return;
+    const analysis = loaded.early || analyzeCsvText(loaded.text, { byteLength: loaded.byteLength });
+    const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
+    if (token !== state.token) return;
+    state.analysis = analysis;
+    state.sha = sha;
+    state.meta = {
+      filename: loaded.filename,
+      inputKind: loaded.inputKind,
+      byteLength: loaded.byteLength,
+      byteSource: loaded.byteSource,
+      bom: loaded.bom,
+    };
+    state.highlight = new Set();
+    state.cursor = 0;
+    state.proposalCursor = 0;
+    checkbox.checked = false;
+    syncImportButton();
+    renderAnalysis();
+    setStatus(analysis.ok ? "导入完成。若要再次导入，需要重新确认。" : "导入被拒绝。可以下载错误报告，或清除后重试。");
+  }
+
+  async function loadPending(pending, token) {
+    if (pending.type === "sample") {
+      const bytes = new TextEncoder().encode(env.sampleCsv);
+      return {
+        text: env.sampleCsv,
+        bytes,
+        filename: env.sampleName,
+        inputKind: "embedded_sample",
+        byteLength: bytes.byteLength,
+        byteSource: "utf-8 text of the embedded sample",
+        bom: false,
+      };
+    }
+    const file = pending.file;
+    if (file.size > LIMITS.maxFileBytes) {
+      return {
+        early: rejection("file_too_large", { byte_length: file.size, limit: LIMITS.maxFileBytes }),
+        bytes: null,
+        filename: file.name,
+        inputKind: "local_file",
+        byteLength: file.size,
+        byteSource: "file.size only; contents not read",
+        bom: false,
+        shaOverride: {
+          status: "unavailable",
+          hex: null,
+          reason: "file was not read because it exceeds the byte limit",
+          api: "crypto.subtle",
+          algorithm: "SHA-256",
+        },
+      };
+    }
+    const bytes = new Uint8Array(await readArrayBuffer(file));
+    if (token !== state.token) return null;
+    const decoded = decodeUtf8(bytes);
+    if (!decoded.ok) {
+      return {
+        early: rejection("invalid_utf8"),
+        bytes,
+        filename: file.name,
+        inputKind: "local_file",
+        byteLength: bytes.byteLength,
+        byteSource: "original file bytes",
+        bom: decoded.bom,
+      };
+    }
+    return {
+      text: decoded.text,
+      bytes,
+      filename: file.name,
+      inputKind: "local_file",
+      byteLength: bytes.byteLength,
+      byteSource: "original file bytes",
+      bom: decoded.bom,
+    };
+  }
+
+  function readArrayBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener("load", () => resolve(reader.result));
+      reader.addEventListener("error", () => reject(reader.error || new Error("无法读取文件")));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function renderAnalysis() {
+    const analysis = state.analysis;
+    exportJson.disabled = false;
+    exportCsv.disabled = !(analysis && analysis.rows && analysis.rows.length);
+    inputKind.textContent = state.meta.inputKind === "embedded_sample"
+      ? `当前载入：内嵌合成样本（${state.meta.filename}）。`
+      : `当前载入：用户选择的本地文件（${state.meta.filename}）。这不是合成样本徽章。`;
+    if (String(state.meta.byteSource || "").includes("not read")) {
+      choice.textContent = `已选择 ${state.meta.filename}（${state.meta.byteLength} 字节）。内容未读取。`;
+    } else if (state.meta.inputKind === "embedded_sample") {
+      choice.textContent = "已分析内嵌合成样本。确认已消耗，再次导入需要重新确认。";
+    } else {
+      choice.textContent = `已读取 ${state.meta.filename}（${state.meta.byteLength} 字节）。确认已消耗，再次导入需要重新确认。`;
+    }
+    shaStatus.textContent = state.sha && state.sha.status === "computed"
+      ? state.sha.hex
+      : `unavailable（不可用）${state.sha && state.sha.reason ? `：${state.sha.reason}` : ""}`;
+    reportPreview.hidden = true;
+    reportPreview.textContent = "";
+    if (!analysis.ok) {
+      results.hidden = true;
+      errorBox.textContent = analysis.errors.map((item) => item.message).join("\n");
+      return;
+    }
+    errorBox.textContent = "";
+    results.hidden = false;
+    renderSummary();
+    renderStatements();
+    renderChips();
+    renderFilters();
+    renderTable();
+    renderCases();
+    renderBottleneck();
+    renderTheaterCaseOptions();
+    buildObserved();
+    buildProposal();
+    updatePlaybackLabels();
+    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+  }
+
+  function renderSummary() {
+    const analysis = state.analysis;
+    const cards = [
+      ["记录", String(analysis.rows.length)],
+      ["个案编号", String(analysis.cases.length)],
+      ["有已知步骤的个案", `${analysis.ranks.denominator_known_step_cases} / ${analysis.ranks.denominator_all_cases}`],
+      ["词表内完整", String(analysis.cases.filter((item) => item.vocabulary_complete).length)],
+    ];
+    summary.replaceChildren(h("div", { class: "stats", id: "summary-cards" }, cards.map(([label, value]) => (
+      h("div", { class: "stat" }, [h("b", { text: value }), h("span", { text: label })])
+    ))));
+  }
+
+  function renderStatements() {
+    statements.replaceChildren(
+      h("div", { class: "observed" }, [h("h3", { text: "观察到" }), h("ul", {}, state.analysis.statements.observed.map((line) => h("li", { text: line })))]),
+      h("div", { class: "inferred" }, [h("h3", { text: "没有推断" }), h("ul", {}, state.analysis.statements.not_inferred.map((line) => h("li", { text: line })))]),
+    );
+  }
+
+  function renderChips() {
+    const entries = Object.entries(state.analysis.quality_counts).sort((a, b) => a[0].localeCompare(b[0]));
+    chips.replaceChildren(...entries.map(([flag, count]) => {
+      const gloss = ROW_FLAG_GLOSS[flag];
+      return h("button", {
+        type: "button",
+        class: `chip ${gloss ? gloss.tone : ""}`,
+        on: { click: () => { flagFilter.value = flag; renderTable(); } },
+        text: `${flag} · ${gloss ? gloss.label : flag} · ${count}`,
+      });
+    }));
+  }
+
+  function renderFilters() {
+    const currentCase = caseFilter.value;
+    const currentFlag = flagFilter.value;
+    caseFilter.replaceChildren(h("option", { value: "", text: "全部个案" }));
+    for (const item of state.analysis.cases) caseFilter.append(h("option", { value: item.case_id, text: item.case_id }));
+    caseFilter.append(h("option", { value: "__unlinked__", text: "没有个案编号" }));
+    flagFilter.replaceChildren(h("option", { value: "", text: "全部旗标" }));
+    for (const flag of Object.keys(ROW_FLAG_GLOSS).sort()) flagFilter.append(h("option", { value: flag, text: flag }));
+    if ([...caseFilter.options].some((option) => option.value === currentCase)) caseFilter.value = currentCase;
+    if ([...flagFilter.options].some((option) => option.value === currentFlag)) flagFilter.value = currentFlag;
+  }
+
+  function currentFilter() {
+    return {
+      caseId: caseFilter.value === "__unlinked__" ? "" : caseFilter.value,
+      flag: flagFilter.value,
+      flaggedOnly: flaggedOnly.checked,
+      text: textFilter.value,
+      unlinkedOnly: caseFilter.value === "__unlinked__",
+    };
+  }
+
+  function renderTable() {
+    if (!state.analysis || !state.analysis.ok) return;
+    const filter = currentFilter();
+    tbody.replaceChildren();
+    let visible = 0;
+    for (const row of state.analysis.rows) {
+      if (filter.unlinkedOnly && row.raw.case_id) continue;
+      if (!rowMatchesFilter(row, filter)) continue;
+      visible += 1;
+      const tr = h("tr", { "data-record": String(row.record_index), tabindex: "0" });
+      if (state.highlight.has(row.record_index)) tr.classList.add("is-hit");
+      const select = () => showDetail(row);
+      tr.addEventListener("click", select);
+      tr.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select();
+        }
+      });
+      const activity = row.raw.activity ? `${row.raw.activity} · ${row.activity_gloss}` : "（空）";
+      const cells = [
+        String(row.record_index),
+        row.raw.case_id || "（空）",
+        activity,
+        row.raw.timestamp || "（空）",
+        row.timestamp_utc || "—",
+        row.raw.role || "（空）",
+        row.raw.source || "（空）",
+        row.raw.evidence_id || "（空）",
+      ];
+      cells.forEach((value, index) => {
+        const td = h("td", { text: value });
+        if (index === 2 || index === 6) td.classList.add("raw");
+        if (index === 3 || index === 4 || index === 7) td.classList.add("mono");
+        tr.append(td);
+      });
+      const flagCell = h("td");
+      if (!row.flags.length) flagCell.textContent = "无";
+      for (const flag of row.flags) {
+        const gloss = ROW_FLAG_GLOSS[flag];
+        flagCell.append(h("span", { class: `flag ${gloss ? gloss.tone : ""}`, text: flag }));
+      }
+      tr.append(flagCell);
+      tbody.append(tr);
+    }
+    const counter = filters.querySelector("#visible-count");
+    counter.textContent = `表格显示 ${visible} / ${state.analysis.rows.length} 行。筛选不改变间隔。`;
+  }
+
+  function showDetail(row) {
+    const pairs = [
+      ["record_index", String(row.record_index)],
+      ["case_id", row.raw.case_id || "（空）"],
+      ["activity", row.raw.activity || "（空）"],
+      ["activity_gloss", row.activity_gloss || "（空）"],
+      ["timestamp", row.raw.timestamp || "（空）"],
+      ["timestamp_utc", row.timestamp_utc || "（无）"],
+      ["offset_minutes", row.offset_minutes == null ? "（无）" : String(row.offset_minutes)],
+      ["role", row.raw.role || "（空）"],
+      ["source", row.raw.source || "（空）"],
+      ["evidence_id", row.raw.evidence_id || "（空）"],
+      ["flags", row.flags.join(", ") || "无"],
+      ["excluded_from_duration", row.excluded_from_duration ? "yes" : "no"],
+    ];
+    detail.replaceChildren(h("dl", {}, pairs.flatMap(([key, value]) => [h("dt", { text: key }), h("dd", { text: value })])));
+  }
+
+  function renderCases() {
+    caseList.replaceChildren();
+    for (const item of state.analysis.cases) {
+      const card = h("article", { class: "case" });
+      card.append(h("h3", { text: item.case_id }));
+      const flagRow = h("div", { class: "chips" });
+      if (!item.flags.length) flagRow.append(h("span", { class: "flag info", text: "没有个案旗标" }));
+      for (const flag of item.flags) {
+        const gloss = CASE_FLAG_GLOSS[flag];
+        flagRow.append(h("span", { class: `flag ${gloss ? gloss.tone : ""}`, text: `${flag} · ${gloss ? gloss.label : ""}` }));
+      }
+      card.append(flagRow);
+      const spanText = item.observed_span_ms == null
+        ? "可纳入的记录不足两条，没有时钟跨度。"
+        : `最早到最晚的时钟跨度 ${item.observed_span_text}（${item.observed_span_ms} 毫秒）。${item.span_equals_known_step_sum ? "它等于已知步骤之和。" : "它不等于已知步骤之和，不能把它当成一条已经排好的过程时间。"}`;
+      card.append(h("p", { text: spanText }));
+      const path = h("div", { class: "path" });
+      const included = item.included_record_indexes.map((index) => state.analysis.rows[index - 1]);
+      included.forEach((row, index) => {
+        path.append(h("div", { class: "step" }, [
+          h("b", { text: row.raw.activity || "（空）" }),
+          h("small", { text: row.activity_gloss || "" }),
+          h("small", { text: row.raw.evidence_id || "无证据编号" }),
+          h("small", { text: row.raw.timestamp || "" }),
+        ]));
+        const step = item.ordered_steps[index];
+        if (step && included[index + 1] && step.to_record_index === included[index + 1].record_index) {
+          path.append(h("div", { class: "gap", text: step.known_vocabulary ? step.duration_text : `${step.duration_text} · 含词表外活动` }));
+        }
+      });
+      if (item.withheld_steps.length) {
+        path.append(h("div", { class: "gap", text: "有同时刻记录，顺序间隔已停用。" }));
+      }
+      card.append(path);
+      caseList.append(card);
+    }
+  }
+
+  function renderBottleneck() {
+    bottleneck.replaceChildren(
+      bottleneckCard("bottleneck-primary", "全部已知间隔里中位数最长", state.analysis.ranks.primary),
+      bottleneckCard("bottleneck-repeated", "至少出现在 2 个个案中，中位数最长", state.analysis.ranks.repeated_case_median),
+    );
+  }
+
+  function bottleneckCard(id, title, pair) {
+    const article = h("article", { id });
+    article.append(h("h3", { text: title }));
+    if (!pair) {
+      article.append(h("p", { text: "没有足够的已知活动间隔。没有编造瓶颈。" }));
+      return article;
+    }
+    article.append(h("strong", { text: pair.median_text }));
+    article.append(h("p", { text: `${pair.from_activity} → ${pair.to_activity}` }));
+    article.append(h("p", { text: `${pair.from_gloss} → ${pair.to_gloss}` }));
+    article.append(h("p", { class: "fraction", text: `${pair.case_count} / ${state.analysis.ranks.denominator_known_step_cases} 个有已知步骤的个案；${pair.case_count} / ${state.analysis.ranks.denominator_all_cases} 个出现过的个案编号。步骤 ${pair.step_count} 条。` }));
+    article.append(h("p", { text: state.analysis.ranks.note }));
+    const list = h("div", { class: "actions" });
+    for (const item of pair.evidence) {
+      list.append(h("button", {
+        type: "button",
+        class: "secondary evidence-jump",
+        text: `${item.case_id} ${item.from_evidence_id} → ${item.to_evidence_id}`,
+        on: { click: () => highlightRecords([item.from_record_index, item.to_record_index]) },
+      }));
+    }
+    article.append(list);
+    return article;
+  }
+
+  function highlightRecords(indexes) {
+    state.highlight = new Set(indexes);
+    renderTable();
+    const first = tbody.querySelector("tr.is-hit");
+    if (first) first.scrollIntoView({ block: "center", behavior: state.reduced ? "auto" : "smooth" });
+  }
+
+  function renderTheaterCaseOptions() {
+    const previous = theaterCase.value;
+    theaterCase.replaceChildren();
+    for (const item of state.analysis.cases) theaterCase.append(h("option", { value: item.case_id, text: item.case_id }));
+    const preferred = defaultCaseId(state.analysis);
+    theaterCase.value = [...theaterCase.options].some((option) => option.value === previous) && previous ? previous : preferred;
+  }
+
+  function currentCase() {
+    if (!state.analysis || !state.analysis.ok) return null;
+    return state.analysis.cases.find((item) => item.case_id === theaterCase.value) || null;
+  }
+
+  function buildObserved() {
+    const item = currentCase();
+    state.observedNodes = [];
+    state.progress = null;
+    observedStage.replaceChildren();
+    if (!item) {
+      observedStage.append(h("p", { text: "没有个案。" }));
+      return;
+    }
+    const included = item.included_record_indexes.map((index) => state.analysis.rows[index - 1]);
+    if (!included.length) {
+      observedStage.append(h("p", { text: "这个个案没有可纳入路径的记录。观测侧保持静止。" }));
+      return;
+    }
+    const nodes = h("div", { class: "nodes" });
+    included.forEach((row, index) => {
+      const node = h("div", { class: "node", "data-node": String(index) }, [
+        h("b", { text: row.raw.activity || "（空）" }),
+        h("small", { text: row.raw.evidence_id || "无证据编号" }),
+        h("small", { text: row.flags.includes("simultaneous_timestamp") ? "同时刻，不排序" : (row.timestamp_utc || "") }),
+      ]);
+      state.observedNodes.push(node);
+      nodes.append(node);
+    });
+    const bar = h("span");
+    state.progress = bar;
+    observedStage.append(nodes, h("div", { class: "track" }, [bar]));
+    if (item.withheld_steps.length || item.ordered_steps.length === 0) {
+      observedStage.append(h("p", { text: "没有可严格排序的步骤，所以这里不播放等待。上面的节点只是记录本身。" }));
+    }
+    updateCursor();
+  }
+
+  function buildProposal() {
+    state.proposalNodes = [];
+    proposalStage.replaceChildren();
+    const row = h("div", { class: "nodes" });
+    PROPOSAL_ANIMATION.beats.forEach((beat, index) => {
+      const kids = [h("b", { text: beat.label }), h("small", { text: beat.code })];
+      if (beat.alongside_label) kids.push(h("small", { text: `并列：${beat.alongside_label}` }));
+      if (beat.compact) kids.push(h("small", { text: "绘图上放在一起。没有分钟数。" }));
+      const node = h("div", { class: "node", "data-proposal": String(index) }, kids);
+      state.proposalNodes.push(node);
+      row.append(node);
+    });
+    proposalStage.append(row);
+    updateProposal();
+  }
+
+  function updateCursor() {
+    state.observedNodes.forEach((node, index) => node.classList.toggle("is-current", index === state.cursor));
+    const count = state.observedNodes.length;
+    if (state.progress) {
+      const scale = count > 1 ? state.cursor / (count - 1) : 0;
+      state.progress.style.transform = `scaleX(${scale})`;
+    }
+  }
+
+  function updateProposal() {
+    state.proposalNodes.forEach((node, index) => node.classList.toggle("is-current", index === state.proposalCursor));
+  }
+
+  function updatePlaybackLabels() {
+    const item = currentCase();
+    updateCursor();
+    updateProposal();
+    if (!item || !item.ordered_steps.length || item.withheld_steps.length) {
+      observedLabel.textContent = "观测：这一个案没有可播放的顺序间隔。";
+    } else if (state.cursor === 0) {
+      observedLabel.textContent = `观测起点 1 / ${item.included_record_indexes.length}。还没有间隔。`;
+    } else {
+      const step = item.ordered_steps[state.cursor - 1];
+      observedLabel.textContent = step
+        ? `观测 ${state.cursor} / ${item.ordered_steps.length}：${step.duration_text}。${step.known_vocabulary ? "两端都在词表内。" : "含词表外活动，只显示原文。"}`
+        : "观测步骤无法对应。";
+    }
+    const beat = PROPOSAL_ANIMATION.beats[state.proposalCursor];
+    proposalLabel.textContent = `提案示意 ${state.proposalCursor + 1} / ${PROPOSAL_ANIMATION.beats.length}：${beat.label}。没有对应的观测缩短。`;
+    playButton.textContent = state.playing ? "暂停" : "播放";
+    playButton.setAttribute("aria-pressed", state.playing ? "true" : "false");
+  }
+
+  function playable() {
+    const item = currentCase();
+    return Boolean(item && item.ordered_steps.length && item.withheld_steps.length === 0);
+  }
+
+  function atEnd() {
+    const item = currentCase();
+    const observedDone = !playable() || state.cursor >= item.included_record_indexes.length - 1;
+    return observedDone && state.proposalCursor >= PROPOSAL_ANIMATION.beats.length - 1;
+  }
+
+  function advance(direction) {
+    const item = currentCase();
+    if (playable()) {
+      const max = item.included_record_indexes.length - 1;
+      state.cursor = Math.min(max, Math.max(0, state.cursor + direction));
+    }
+    const propMax = PROPOSAL_ANIMATION.beats.length - 1;
+    state.proposalCursor = Math.min(propMax, Math.max(0, state.proposalCursor + direction));
+    updatePlaybackLabels();
+  }
+
+  function userStep(direction) {
+    stopPlayback();
+    advance(direction);
+  }
+
+  function syncMotion() {
+    state.reduced = media.matches;
+    doc.body.classList.toggle("reduce-motion", state.reduced);
+    if (state.reduced) stopPlayback();
+    return state.reduced;
+  }
+
+  function togglePlay() {
+    syncMotion();
+    if (state.playing) {
+      stopPlayback();
+      updatePlaybackLabels();
+      return;
+    }
+    if (!autoplayAllowed(state.reduced)) {
+      setStatus("减少动态已开启，自动播放停用。请使用逐步。");
+      return;
+    }
+    if (atEnd()) {
+      state.cursor = 0;
+      state.proposalCursor = 0;
+    }
+    state.playing = true;
+    advance(1);
+    startTimer();
+  }
+
+  function startTimer() {
+    if (state.timer) view.clearInterval(state.timer);
+    const pace = 900 / Number(speed.value || "1");
+    state.timer = view.setInterval(() => {
+      if (atEnd()) {
+        stopPlayback();
+        updatePlaybackLabels();
+        return;
+      }
+      advance(1);
+    }, pace);
+    updatePlaybackLabels();
+  }
+
+  function stopPlayback() {
+    if (state.timer) view.clearInterval(state.timer);
+    state.timer = null;
+    state.playing = false;
+    if (playButton.isConnected) playButton.textContent = "播放";
+    if (playButton.isConnected) playButton.setAttribute("aria-pressed", "false");
+  }
+
+  function onTheaterKey(event) {
+    const tag = event.target && event.target.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (tag === "BUTTON" && (event.key === " " || event.key === "Enter")) return;
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      userStep(1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      userStep(-1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      stopPlayback();
+      state.cursor = 0;
+      state.proposalCursor = 0;
+      updatePlaybackLabels();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      stopPlayback();
+      const item = currentCase();
+      state.cursor = item && playable() ? item.included_record_indexes.length - 1 : 0;
+      state.proposalCursor = PROPOSAL_ANIMATION.beats.length - 1;
+      updatePlaybackLabels();
+    }
+  }
+
+  function currentReportText() {
+    return stringifyReport(buildReport(state.analysis, {
+      ...state.meta,
+      sha256: state.sha,
+      exportedAt: new Date().toISOString(),
+    }));
+  }
+
+  function downloadText(filename, mime, text) {
+    if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    state.lastUrl = url;
+    const link = h("a", { href: url, download: filename, rel: "noopener" });
+    doc.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  function clearSession() {
+    state.token += 1;
+    stopPlayback();
+    if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
+    state.lastUrl = null;
+    state.pending = null;
+    state.analysis = null;
+    state.meta = null;
+    state.sha = null;
+    state.highlight = new Set();
+    state.cursor = 0;
+    state.proposalCursor = 0;
+    fileInput.value = "";
+    checkbox.checked = false;
+    textFilter.value = "";
+    flaggedOnly.checked = false;
+    caseFilter.value = "";
+    flagFilter.value = "";
+    syncImportButton();
+    errorBox.textContent = "";
+    results.hidden = true;
+    exportJson.disabled = true;
+    exportCsv.disabled = true;
+    reportPreview.hidden = true;
+    reportPreview.textContent = "";
+    shaStatus.textContent = "尚未计算。";
+    inputKind.textContent = "尚未载入。";
+    choice.textContent = "尚未选择文件，也没有准备样本。内容尚未读取。";
+    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+    tbody.replaceChildren();
+    setStatus("已清除。这次导入的内容已从页面内存丢弃，没有写入浏览器存储。");
+  }
+
+  function defaultCaseId(analysis) {
+    const preferred = analysis.cases.find((item) => item.case_id === "CASE-Q-1002" && item.ordered_steps.length && item.withheld_steps.length === 0);
+    if (preferred) return preferred.case_id;
+    const any = analysis.cases.find((item) => item.ordered_steps.length && item.withheld_steps.length === 0);
+    return (any || analysis.cases[0] || {}).case_id || "";
+  }
+}

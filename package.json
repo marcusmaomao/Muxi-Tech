@@ -1,0 +1,17 @@
+{
+  "name": "fde-evidence-box",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "BOX-W01 offline read-only evidence explorer for a synthetic industrial quotation event log.",
+  "scripts": {
+    "build": "node scripts/build-html.mjs",
+    "test": "node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js",
+    "test:browser": "node tests/browser-file-protocol.mjs",
+    "test:all": "node scripts/run-all.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "UNLICENSED"
+}

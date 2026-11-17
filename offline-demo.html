@@ -1,0 +1,2276 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<title>FDE Evidence Box · 报价事件证据</title>
+<style>
+:root {
+  color-scheme: light;
+  --paper: #f3f0e8;
+  --paper-2: #faf8f4;
+  --ink: #161513;
+  --muted: #645f57;
+  --line: rgba(22, 21, 19, 0.14);
+  --oxide: #8c3a22;
+  --oxide-soft: #f6e7e0;
+  --warn: #7a5410;
+  --warn-bg: #f6ecd9;
+  --info: #23443b;
+  --info-bg: #e5eeea;
+  --theater: #12110f;
+  --theater-ink: #f6f1e8;
+  --hit: #f3dfd6;
+  --shadow: 0 30px 70px rgba(22, 21, 19, 0.06);
+  --sans: "Avenir Next", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+  --serif: "Iowan Old Style", Palatino, "Palatino Linotype", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+  --mono: "IBM Plex Mono", "Source Code Pro", ui-monospace, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(900px 420px at 0% -10%, rgba(140, 58, 34, 0.08), transparent 55%),
+    var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+body.reduce-motion,
+body.reduce-motion * {
+  scroll-behavior: auto !important;
+}
+
+button, input, select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: var(--ink);
+  color: var(--paper-2);
+  border: 0;
+  border-radius: 999px;
+  padding: 0.72rem 1.15rem;
+  cursor: pointer;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+tr:focus-visible,
+.theater:focus-visible {
+  outline: 2px solid var(--oxide);
+  outline-offset: 3px;
+}
+
+.wrap {
+  width: min(1120px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: baseline;
+  padding: 22px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 0.8fr);
+  gap: 48px;
+  align-items: end;
+  padding: 28px 0 12px;
+}
+
+h1, h2, h3 {
+  font-family: var(--serif);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  margin: 0;
+}
+
+h1 { font-size: clamp(40px, 6vw, 72px); line-height: 0.96; }
+h2 { font-size: 32px; line-height: 1.1; }
+h3 { font-size: 22px; }
+
+.lede {
+  font-size: 18px;
+  max-width: 40rem;
+  margin: 18px 0 0;
+}
+
+.kicker {
+  margin: 0 0 12px;
+  color: var(--oxide);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+
+.badges, .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.badge, .chip, .flag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 0 0 1px var(--line);
+  background: transparent;
+}
+
+.badge.solid { background: var(--ink); color: var(--paper-2); box-shadow: none; }
+.badge.rules { background: var(--info-bg); color: var(--info); box-shadow: none; }
+.badge.future { color: var(--muted); }
+.flag.warn, .chip.warn { background: var(--warn-bg); color: var(--warn); box-shadow: none; }
+.flag.info { background: var(--info-bg); color: var(--info); box-shadow: none; }
+
+.chip {
+  cursor: pointer;
+  color: var(--ink);
+  background: var(--paper-2);
+}
+
+.rail {
+  position: relative;
+  height: 64px;
+  margin-bottom: 8px;
+}
+
+.rail-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 30px;
+  height: 12px;
+  border-top: 1px solid rgba(22, 21, 19, 0.45);
+  background-image: repeating-linear-gradient(90deg, rgba(22, 21, 19, 0.75) 0 1px, transparent 1px 46px);
+}
+
+.rail-dot {
+  position: absolute;
+  top: 26px;
+  left: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--oxide);
+  animation: glide 18s ease-in-out infinite alternate;
+}
+
+.rail-caption {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@keyframes glide {
+  from { left: 0; }
+  to { left: calc(100% - 9px); }
+}
+
+.banner, .panel, .detail, .case, .stat, .bottleneck article {
+  background: var(--paper-2);
+  border-radius: 22px;
+  box-shadow: var(--shadow);
+}
+
+.banner {
+  padding: 16px 18px;
+  margin: 18px 0;
+  color: var(--muted);
+}
+
+.panel { padding: 22px; margin: 14px 0 28px; }
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+}
+
+label.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 16px 0;
+}
+
+.actions, .transport, .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+.filters { margin: 14px 0; }
+.filters input[type="text"], .filters select, .transport select, .case-picker {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.55rem 0.7rem;
+}
+
+.status { min-height: 1.4em; color: var(--muted); }
+.error {
+  min-height: 0;
+  color: var(--oxide);
+  white-space: pre-wrap;
+}
+.error:empty { display: none; }
+
+.section { padding: 28px 0 8px; }
+.index {
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  margin-bottom: 8px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.stat { padding: 16px; }
+.stat b {
+  display: block;
+  font-family: var(--serif);
+  font-size: 28px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.stat span { color: var(--muted); font-size: 13px; }
+
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.split ul { margin: 8px 0 0; padding-left: 18px; }
+.observed h3 { color: var(--info); }
+.inferred h3 { color: var(--oxide); }
+
+.table-scroll { overflow-x: auto; border-top: 1px solid var(--line); margin-top: 8px; }
+table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 14px; }
+caption { text-align: left; color: var(--muted); padding: 8px 0 12px; }
+th {
+  text-align: left;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-weight: 600;
+}
+td, th { padding: 0.72rem 0.55rem; vertical-align: top; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody tr { cursor: pointer; }
+tr.is-hit td { background: var(--hit); }
+.mono, td.raw { font-family: var(--mono); font-size: 12px; }
+td.raw { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 12rem; max-width: 28rem; }
+
+.detail { padding: 16px 18px; margin: 12px 0; }
+.detail dl { display: grid; grid-template-columns: 140px 1fr; gap: 6px 12px; margin: 0; }
+.detail dt { color: var(--muted); }
+.detail dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; }
+
+.cases { display: grid; gap: 14px; }
+.case { padding: 16px 18px; }
+.path { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+.step {
+  min-width: 148px;
+  background: var(--paper);
+  border-radius: 16px;
+  padding: 10px;
+}
+.step small, .gap { display: block; color: var(--muted); font-size: 12px; }
+.gap { min-width: 88px; align-self: center; }
+
+.bottleneck { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.bottleneck article { padding: 18px; }
+.bottleneck strong {
+  display: block;
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+.fraction { font-variant-numeric: tabular-nums; }
+
+.theater {
+  background: var(--theater);
+  color: var(--theater-ink);
+  border-radius: 28px;
+  padding: 22px;
+  margin: 12px 0 28px;
+}
+.theater .muted, .theater .gap, .theater small { color: rgba(246, 241, 232, 0.68); }
+.stages { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 18px; }
+.stage {
+  min-height: 220px;
+  border-radius: 18px;
+  padding: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: inset 0 0 0 1px rgba(246, 241, 232, 0.12);
+}
+.nodes { display: flex; gap: 8px; overflow-x: auto; position: relative; padding-top: 16px; }
+.node {
+  min-width: max-content;
+  border-radius: 14px;
+  padding: 10px;
+  box-shadow: inset 0 0 0 1px rgba(246, 241, 232, 0.18);
+}
+.node b, .node small, .step b, .step small { display: block; white-space: nowrap; }
+.node small, .step small { margin-top: 4px; }
+.node.is-current { background: var(--oxide); color: white; }
+.track { height: 2px; background: rgba(246, 241, 232, 0.16); margin: 14px 0; position: relative; }
+.track > span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--oxide);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 700ms cubic-bezier(.2,.7,.2,1);
+}
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.proposal-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(140, 58, 34, 0.18);
+}
+.transport { margin-top: 14px; }
+.transport button { background: var(--theater-ink); color: var(--theater); }
+.transport select { background: transparent; color: var(--theater-ink); border-color: rgba(246, 241, 232, 0.3); }
+
+.future { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin: 12px 0 40px; }
+.future div { padding: 12px 0; border-top: 1px solid var(--line); }
+
+.footer { color: var(--muted); padding: 10px 0 48px; font-size: 13px; }
+
+@media (max-width: 800px) {
+  .hero, .grid-2, .split, .stats, .bottleneck, .stages, .future { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .wrap { width: min(1120px, calc(100% - 20px)); }
+  h1 { font-size: 42px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .rail-dot { animation: none; }
+  .track > span,
+  .node,
+  .token { transition: none !important; animation: none !important; }
+}
+
+</style>
+</head>
+<body>
+<div id="app"></div>
+<noscript><p>需要启用 JavaScript。本页不从网络加载脚本。</p></noscript>
+<script>
+"use strict";
+/**
+ * FDE Evidence Box — BOX-W01 rules engine.
+ * Algorithm version box-w01.1.0
+ *
+ * Durations are differences of absolute instants. Parsing does not use the
+ * host timezone. Nothing in this file infers a missing activity, a cause,
+ * or a benefit.
+ */
+
+const ALGORITHM_VERSION = "box-w01.1.0";
+
+const LIMITS = Object.freeze({
+  maxFileBytes: 262144,
+  maxDataRows: 500,
+  maxFieldChars: 500,
+});
+
+const KNOWN_ACTIVITIES = Object.freeze([
+  ["inquiry_received", "询价已记录"],
+  ["requirements_logged", "需求已登记"],
+  ["technical_clarification", "技术澄清"],
+  ["configuration_drafted", "配置草拟"],
+  ["cost_estimate_prepared", "成本估算"],
+  ["quotation_drafted", "报价草拟"],
+  ["quotation_reviewed", "报价复核"],
+  ["quotation_sent", "报价已发出"],
+  ["revision_requested", "收到修订请求"],
+  ["quotation_revised", "报价已修订"],
+  ["quotation_accepted", "报价已接受"],
+  ["quotation_declined", "报价已拒绝"],
+]);
+
+const GLOSS = new Map(KNOWN_ACTIVITIES);
+const KNOWN = new Set(KNOWN_ACTIVITIES.map(([code]) => code));
+const START_ACTIVITY = "inquiry_received";
+const TERMINAL = new Set(["quotation_accepted", "quotation_declined"]);
+
+const REQUIRED_COLUMNS = Object.freeze([
+  "case_id",
+  "activity",
+  "timestamp",
+  "role",
+  "source",
+  "evidence_id",
+]);
+
+const EXCLUSION_FLAGS = new Set([
+  "missing_case_id",
+  "missing_evidence_id",
+  "missing_activity",
+  "missing_timestamp",
+  "invalid_timestamp",
+  "invalid_timezone",
+  "duplicate_evidence_id",
+  "duplicate_row",
+]);
+
+const ROW_FLAG_GLOSS = Object.freeze({
+  missing_case_id: { tone: "warn", label: "缺少个案编号，无法连到个案" },
+  missing_evidence_id: { tone: "warn", label: "缺少证据编号" },
+  missing_activity: { tone: "warn", label: "缺少活动" },
+  missing_timestamp: { tone: "warn", label: "缺少时间" },
+  missing_role: { tone: "warn", label: "缺少角色" },
+  missing_source: { tone: "warn", label: "缺少来源" },
+  missing_provenance: { tone: "warn", label: "来源不完整（角色或来源为空）" },
+  invalid_timestamp: { tone: "warn", label: "时间戳无法按严格格式解析" },
+  invalid_timezone: { tone: "warn", label: "没有可用的显式时区偏移" },
+  duplicate_evidence_id: { tone: "warn", label: "证据编号重复" },
+  duplicate_row: { tone: "warn", label: "整行重复" },
+  unknown_activity: { tone: "warn", label: "活动不在本原型词表内，保持原文" },
+  simultaneous_timestamp: { tone: "warn", label: "与同个案另一条记录时刻相同，不排序" },
+  file_order_differs_from_time: { tone: "warn", label: "文件中的先后与时间戳顺序不同" },
+  excluded_from_duration: { tone: "info", label: "不进入间隔计算" },
+});
+
+const CASE_FLAG_GLOSS = Object.freeze({
+  ambiguous_timestamp: { tone: "warn", label: "存在同时刻记录，相关顺序间隔被停用" },
+  contains_duplicate: { tone: "warn", label: "个案中有重复证据或重复行" },
+  contains_excluded_rows: { tone: "info", label: "个案中有未进入间隔计算的行" },
+  contains_missing_provenance: { tone: "warn", label: "个案中有来源不完整的行" },
+  contains_unknown_activity: { tone: "warn", label: "个案中有词表外活动" },
+  file_order_differs_from_time: { tone: "warn", label: "文件顺序与时间顺序不一致" },
+  incomplete_vocabulary: {
+    tone: "info",
+    label: "未同时包含询价和接受或拒绝。这是本词表的完整定义，不是学出来的流程",
+  },
+  no_includable_event: { tone: "warn", label: "没有可纳入路径的记录" },
+  no_ordered_step: { tone: "info", label: "没有可严格排序的步骤" },
+  partial_case: { tone: "info", label: "可纳入路径的记录少于 2 条" },
+});
+
+const ERROR_GLOSS = Object.freeze({
+  empty_input: "输入是空的。",
+  file_too_large: "文件超过字节上限，已整份拒绝，没有进入分析。",
+  csv_unclosed_quote: "CSV 引号没有闭合。",
+  csv_stray_quote: "CSV 字段中有无法解释的引号。",
+  csv_bad_column_count: "某一行的列数不是 6。已整份拒绝，没有错位拼接。",
+  missing_column: "表头缺少必要列。",
+  unexpected_column: "表头有本原型不读取的列。",
+  duplicate_header: "表头有重复列名。",
+  too_many_rows: "数据行超过上限，已整份拒绝，没有截断后继续分析。",
+  no_data_rows: "只有表头，没有数据行。",
+  field_too_long: "有字段超过字数上限，已整份拒绝。",
+  invalid_utf8: "文件不是合法的 UTF-8。",
+});
+
+const STATEMENTS = Object.freeze({
+  observed: Object.freeze([
+    "表中的字段是这次导入的原文，没有被改写成别的活动。",
+    "间隔只在时间戳通过校验、证据编号没有重复、并且前后时刻可以严格分出先后时才计算。",
+    "每个间隔都保留两端的证据编号，方便回到原始行。",
+  ]),
+  not_inferred: Object.freeze([
+    "没有补上文件里没出现的活动。",
+    "没有把等待解释成某个角色、部门或人员的责任。",
+    "没有从这一份文件判断整条销售工作流已经被理解。",
+    "没有计算节省的时间、金额或投资回报。",
+    "提案动画是绘图，不是观测到的改善。",
+  ]),
+});
+
+const FUTURE_CAPABILITIES = Object.freeze([
+  Object.freeze({ id: "model_integration", label: "模型集成", delivered: false }),
+  Object.freeze({ id: "ocr", label: "OCR", delivered: false }),
+  Object.freeze({ id: "crm_writeback", label: "CRM 回写", delivered: false }),
+  Object.freeze({ id: "encryption_and_auth", label: "加密与身份认证", delivered: false }),
+]);
+
+const DELIVERED_CAPABILITIES = Object.freeze([
+  Object.freeze({ id: "local_csv_import", label: "本地 CSV 导入", delivered: true, method: "rules" }),
+  Object.freeze({ id: "quality_flags", label: "数据质量旗标", delivered: true, method: "rules" }),
+  Object.freeze({ id: "timestamp_durations", label: "由有效时间戳计算的间隔", delivered: true, method: "rules" }),
+  Object.freeze({ id: "json_report", label: "本地 JSON 报告", delivered: true, method: "rules" }),
+]);
+
+const PROPOSAL_ANIMATION = Object.freeze({
+  id: "proposal-parallel-clarification",
+  delivered: "visual_storyboard_only",
+  measured_improvement: false,
+  title: "提案绘图：技术澄清与配置草拟并列",
+  note: "并列和较紧的间距只是绘图。它不改变任何观测数字，也不是已经发生的改善。",
+  beats: Object.freeze([
+    Object.freeze({ id: "p1", label: "询价已记录", code: "inquiry_received" }),
+    Object.freeze({ id: "p2", label: "需求已登记", code: "requirements_logged" }),
+    Object.freeze({
+      id: "p3",
+      label: "技术澄清",
+      code: "technical_clarification",
+      alongside_label: "配置草拟",
+      alongside_code: "configuration_drafted",
+    }),
+    Object.freeze({
+      id: "p4",
+      label: "成本、草拟、复核、发出画在一起",
+      code: "quotation_sent",
+      compact: true,
+    }),
+  ]),
+});
+
+const BOTTLENECK_NOTE = "中位数最长只描述已记录且可排序的已知活动间隔，不是原因归属。";
+
+const TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+function activityGloss(activity) {
+  if (!activity) return "";
+  return GLOSS.get(activity) || "词表外活动";
+}
+
+function formatDurationMs(ms) {
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0) return null;
+  const day = 86400000;
+  const hour = 3600000;
+  const minute = 60000;
+  const second = 1000;
+  const days = Math.floor(ms / day);
+  let rest = ms % day;
+  const hours = Math.floor(rest / hour);
+  rest %= hour;
+  const minutes = Math.floor(rest / minute);
+  rest %= minute;
+  const seconds = Math.floor(rest / second);
+  const milliseconds = rest % second;
+  const parts = [];
+  if (days) parts.push(`${days} 天`);
+  if (hours) parts.push(`${hours} 小时`);
+  if (minutes) parts.push(`${minutes} 分`);
+  if (seconds || milliseconds || parts.length === 0) {
+    parts.push(milliseconds ? `${seconds}.${String(milliseconds).padStart(3, "0")} 秒` : `${seconds} 秒`);
+  }
+  return {
+    ms,
+    days,
+    hours,
+    minutes,
+    seconds,
+    milliseconds,
+    text: parts.join(" "),
+    note: "1 天 = 86400000 毫秒，按绝对时刻差，不是工作日",
+  };
+}
+
+function formatDurationValue(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "无法换算";
+  if (Number.isInteger(ms)) return formatDurationMs(ms).text;
+  return `${ms} 毫秒`;
+}
+
+function medianNumber(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  if (n % 2 === 1) return sorted[(n - 1) / 2];
+  return (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+}
+
+function daysFromCivil(year, month, day) {
+  let yy = year;
+  let mm = month;
+  if (mm <= 2) yy -= 1;
+  mm = mm > 2 ? mm - 3 : mm + 9;
+  const era = Math.floor((yy >= 0 ? yy : yy - 399) / 400);
+  const yoe = yy - era * 400;
+  const doy = Math.floor((153 * mm + 2) / 5) + day - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+function isLeap(year) {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function validCivilClock(year, month, day, hour, minute, second) {
+  if (year < 1 || year > 9999) return false;
+  if (month < 1 || month > 12) return false;
+  const dim = [0, 31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day < 1 || day > dim[month]) return false;
+  if (hour < 0 || hour > 23) return false;
+  if (minute < 0 || minute > 59) return false;
+  if (second < 0 || second > 59) return false;
+  return true;
+}
+
+function formatUtc(ms) {
+  return new Date(ms).toISOString();
+}
+
+function parseTimestamp(raw) {
+  const text = raw == null ? "" : String(raw);
+  if (!text) return { ok: false, flag: "missing_timestamp" };
+  const match = TIMESTAMP_RE.exec(text);
+  if (!match) {
+    if (/^\d{4}-\d{2}-\d{2}T/.test(text)) return { ok: false, flag: "invalid_timezone" };
+    return { ok: false, flag: "invalid_timestamp" };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fraction = match[7] ? match[7].padEnd(3, "0") : "000";
+  const zone = match[8];
+  let offsetMinutes = 0;
+  if (zone !== "Z") {
+    const sign = match[9] === "-" ? -1 : 1;
+    const offsetHour = Number(match[10]);
+    const offsetMinute = Number(match[11]);
+    if (offsetHour > 23 || offsetMinute > 59) return { ok: false, flag: "invalid_timezone" };
+    offsetMinutes = sign * (offsetHour * 60 + offsetMinute);
+  }
+  if (!validCivilClock(year, month, day, hour, minute, second)) {
+    return { ok: false, flag: "invalid_timestamp" };
+  }
+  const localAsUtc = daysFromCivil(year, month, day) * 86400000
+    + ((hour * 60 + minute) * 60 + second) * 1000
+    + Number(fraction);
+  const timestampMs = localAsUtc - offsetMinutes * 60000;
+  return {
+    ok: true,
+    timestamp_ms: timestampMs,
+    offset_minutes: offsetMinutes,
+    timestamp_utc: formatUtc(timestampMs),
+  };
+}
+
+function neutralizeSpreadsheetFormula(value) {
+  const text = String(value ?? "");
+  const head = text.trimStart().charAt(0);
+  if (head === "=" || head === "+" || head === "-" || head === "@" || head === "\t" || head === "\r") {
+    return `'${text}`;
+  }
+  return text;
+}
+
+function quoteCsvField(value) {
+  return `"${neutralizeSpreadsheetFormula(value).replaceAll('"', '""')}"`;
+}
+
+function serializeEventsCsv(rows) {
+  const header = [
+    ...REQUIRED_COLUMNS,
+    "timestamp_utc",
+    "flags",
+    "excluded_from_duration",
+  ];
+  const lines = [header.map(quoteCsvField).join(",")];
+  for (const row of rows || []) {
+    const raw = row.raw || {};
+    const values = [
+      raw.case_id ?? "",
+      raw.activity ?? "",
+      raw.timestamp ?? "",
+      raw.role ?? "",
+      raw.source ?? "",
+      raw.evidence_id ?? "",
+      row.timestamp_utc ?? "",
+      (row.flags || []).join("|"),
+      row.excluded_from_duration ? "yes" : "no",
+    ];
+    lines.push(values.map(quoteCsvField).join(","));
+  }
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+function decodeUtf8(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let bom = false;
+  let view = arr;
+  if (arr.length >= 3 && arr[0] === 0xef && arr[1] === 0xbb && arr[2] === 0xbf) {
+    bom = true;
+    view = arr.subarray(3);
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(view);
+    return { ok: true, bom, text, byte_length: arr.length };
+  } catch (error) {
+    return {
+      ok: false,
+      bom,
+      text: null,
+      byte_length: arr.length,
+      error: "invalid_utf8",
+      detail: error && error.message ? String(error.message) : "invalid utf-8",
+    };
+  }
+}
+
+async function digestSha256(bytes) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle || typeof subtle.digest !== "function") {
+    return {
+      algorithm: "SHA-256",
+      api: "crypto.subtle",
+      status: "unavailable",
+      hex: null,
+      reason: "crypto.subtle is not available in this context",
+    };
+  }
+  try {
+    const digest = await subtle.digest("SHA-256", bytes);
+    const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (!/^[0-9a-f]{64}$/.test(hex)) {
+      return {
+        algorithm: "SHA-256",
+        api: "crypto.subtle",
+        status: "unavailable",
+        hex: null,
+        reason: "digest format was not a 64-digit hex string",
+      };
+    }
+    return { algorithm: "SHA-256", api: "crypto.subtle", status: "computed", hex, reason: null };
+  } catch (error) {
+    const name = error && error.name ? error.name : "Error";
+    const message = error && error.message ? error.message : String(error);
+    return {
+      algorithm: "SHA-256",
+      api: "crypto.subtle",
+      status: "unavailable",
+      hex: null,
+      reason: `${name}: ${message}`,
+    };
+  }
+}
+
+function parseCsv(text) {
+  const source = String(text ?? "").replace(/^\uFEFF/, "");
+  const records = [];
+  let field = "";
+  let record = [];
+  let inQuotes = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (inQuotes) {
+      if (char === '"') {
+        if (source[i + 1] === '"') {
+          field += '"';
+          i += 1;
+          continue;
+        }
+        inQuotes = false;
+        continue;
+      }
+      field += char;
+      continue;
+    }
+    if (char === '"') {
+      if (field.length !== 0) {
+        return { ok: false, code: "csv_stray_quote", record_index: records.length + 1 };
+      }
+      inQuotes = true;
+      continue;
+    }
+    if (char === ",") {
+      record.push(field);
+      field = "";
+      continue;
+    }
+    if (char === "\r" || char === "\n") {
+      if (char === "\r" && source[i + 1] === "\n") i += 1;
+      record.push(field);
+      field = "";
+      records.push(record);
+      record = [];
+      continue;
+    }
+    field += char;
+  }
+  if (inQuotes) {
+    return { ok: false, code: "csv_unclosed_quote", record_index: records.length + 1 };
+  }
+  if (field.length > 0 || record.length > 0) {
+    record.push(field);
+    records.push(record);
+  }
+  return { ok: true, records };
+}
+
+function sortedUnique(items) {
+  return [...items].sort();
+}
+
+function emptyRanks() {
+  return {
+    by_median: [],
+    primary: null,
+    repeated_case_median: null,
+    denominator_known_step_cases: 0,
+    denominator_all_cases: 0,
+    note: BOTTLENECK_NOTE,
+  };
+}
+
+function failure(code, extra = {}) {
+  const error = {
+    code,
+    message: extra.message || ERROR_GLOSS[code] || code,
+  };
+  for (const key of ["record_index", "column", "field_length", "byte_length", "row_count", "limit"]) {
+    if (extra[key] != null) error[key] = extra[key];
+  }
+  if (extra.prefix != null) error.prefix = extra.prefix;
+  return {
+    ok: false,
+    algorithm_version: ALGORITHM_VERSION,
+    limits: { ...LIMITS },
+    errors: [error],
+    rows: [],
+    unlinked_record_indexes: [],
+    cases: [],
+    aggregates: [],
+    ranks: emptyRanks(),
+    quality_counts: {},
+    case_quality_counts: {},
+    statements: STATEMENTS,
+    input: {
+      data_row_count: 0,
+    },
+  };
+}
+
+function rejection(code, extra = {}) {
+  return failure(code, extra);
+}
+
+function encodedByteLength(text) {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function analyzeCsvText(text, options = {}) {
+  if (typeof text !== "string" || text.trim() === "") return failure("empty_input");
+  const declared = Number.isFinite(options.byteLength) ? options.byteLength : null;
+  if (declared != null && declared > LIMITS.maxFileBytes) {
+    return failure("file_too_large", { byte_length: declared, limit: LIMITS.maxFileBytes });
+  }
+  const utf8Bytes = encodedByteLength(text);
+  if (utf8Bytes > LIMITS.maxFileBytes) {
+    return failure("file_too_large", { byte_length: utf8Bytes, limit: LIMITS.maxFileBytes });
+  }
+
+  const parsed = parseCsv(text);
+  if (!parsed.ok) return failure(parsed.code, { record_index: parsed.record_index });
+  if (parsed.records.length === 0) return failure("empty_input");
+
+  const header = parsed.records[0].map((cell) => cell.trim());
+  if (new Set(header).size !== header.length) return failure("duplicate_header");
+  const errors = [];
+  for (const column of REQUIRED_COLUMNS) {
+    if (!header.includes(column)) errors.push({ column, code: "missing_column" });
+  }
+  for (const column of header) {
+    if (!REQUIRED_COLUMNS.includes(column)) errors.push({ column, code: "unexpected_column" });
+  }
+  if (errors.length) {
+    const first = errors[0];
+    return failure(first.code, {
+      column: first.column,
+      message: `${ERROR_GLOSS[first.code]}（${first.column}）`,
+    });
+  }
+
+  const dataRecords = parsed.records.slice(1);
+  if (dataRecords.length === 0) return failure("no_data_rows");
+  if (dataRecords.length > LIMITS.maxDataRows) {
+    return failure("too_many_rows", { row_count: dataRecords.length, limit: LIMITS.maxDataRows });
+  }
+
+  const indexOf = Object.fromEntries(header.map((name, index) => [name, index]));
+  const preliminary = [];
+  for (let i = 0; i < dataRecords.length; i += 1) {
+    const record = dataRecords[i];
+    if (record.length !== REQUIRED_COLUMNS.length) {
+      return failure("csv_bad_column_count", { record_index: i + 1 });
+    }
+    const raw = {};
+    for (const column of REQUIRED_COLUMNS) {
+      raw[column] = record[indexOf[column]].trim();
+      if ([...raw[column]].length > LIMITS.maxFieldChars) {
+        return failure("field_too_long", {
+          record_index: i + 1,
+          column,
+          field_length: [...raw[column]].length,
+          limit: LIMITS.maxFieldChars,
+          prefix: [...raw[column]].slice(0, 60).join(""),
+        });
+      }
+    }
+    preliminary.push(raw);
+  }
+
+  const evidenceCounts = new Map();
+  const signatureCounts = new Map();
+  for (const raw of preliminary) {
+    if (raw.evidence_id) evidenceCounts.set(raw.evidence_id, (evidenceCounts.get(raw.evidence_id) || 0) + 1);
+    const signature = JSON.stringify(REQUIRED_COLUMNS.map((column) => raw[column]));
+    signatureCounts.set(signature, (signatureCounts.get(signature) || 0) + 1);
+  }
+
+  const rows = preliminary.map((raw, index) => {
+    const flags = new Set();
+    if (!raw.case_id) flags.add("missing_case_id");
+    if (!raw.evidence_id) flags.add("missing_evidence_id");
+    if (!raw.activity) flags.add("missing_activity");
+    if (!raw.role) flags.add("missing_role");
+    if (!raw.source) flags.add("missing_source");
+    if (!raw.role || !raw.source) flags.add("missing_provenance");
+    if (raw.activity && !KNOWN.has(raw.activity)) flags.add("unknown_activity");
+    if (raw.evidence_id && evidenceCounts.get(raw.evidence_id) > 1) flags.add("duplicate_evidence_id");
+    const signature = JSON.stringify(REQUIRED_COLUMNS.map((column) => raw[column]));
+    if (signatureCounts.get(signature) > 1) flags.add("duplicate_row");
+
+    let timestampMs = null;
+    let timestampUtc = null;
+    let offsetMinutes = null;
+    if (!raw.timestamp) {
+      flags.add("missing_timestamp");
+    } else {
+      const parsedTime = parseTimestamp(raw.timestamp);
+      if (!parsedTime.ok) flags.add(parsedTime.flag);
+      else {
+        timestampMs = parsedTime.timestamp_ms;
+        timestampUtc = parsedTime.timestamp_utc;
+        offsetMinutes = parsedTime.offset_minutes;
+      }
+    }
+
+    const exclusion = [];
+    for (const flag of flags) {
+      if (EXCLUSION_FLAGS.has(flag)) exclusion.push(flag);
+    }
+    exclusion.sort();
+    const excluded = exclusion.length > 0;
+    if (excluded) flags.add("excluded_from_duration");
+
+    return {
+      record_index: index + 1,
+      raw,
+      flags: sortedUnique(flags),
+      excluded_from_duration: excluded,
+      exclusion_reasons: exclusion,
+      timestamp_ms: timestampMs,
+      timestamp_utc: timestampUtc,
+      offset_minutes: offsetMinutes,
+      activity_gloss: activityGloss(raw.activity),
+      known_activity: Boolean(raw.activity) && KNOWN.has(raw.activity),
+    };
+  });
+
+  const rowsByCase = new Map();
+  const caseOrder = [];
+  const unlinked = [];
+  for (const row of rows) {
+    if (!row.raw.case_id) {
+      unlinked.push(row.record_index);
+      continue;
+    }
+    if (!rowsByCase.has(row.raw.case_id)) {
+      rowsByCase.set(row.raw.case_id, []);
+      caseOrder.push(row.raw.case_id);
+    }
+    rowsByCase.get(row.raw.case_id).push(row);
+  }
+
+  const cases = [];
+  for (const caseId of caseOrder) {
+    const caseRows = rowsByCase.get(caseId);
+    const included = caseRows
+      .filter((row) => !row.excluded_from_duration && row.timestamp_ms != null)
+      .sort((a, b) => a.timestamp_ms - b.timestamp_ms || a.record_index - b.record_index);
+
+    const byFile = included.map((row) => row.record_index).sort((a, b) => a - b);
+    const byTime = included.map((row) => row.record_index);
+    const fileOrderDiffers = byTime.some((recordIndex, i) => recordIndex !== byFile[i]);
+
+    const layers = [];
+    for (const row of included) {
+      const last = layers[layers.length - 1];
+      if (last && last.timestamp_ms === row.timestamp_ms) last.events.push(row);
+      else layers.push({ timestamp_ms: row.timestamp_ms, timestamp_utc: row.timestamp_utc, events: [row] });
+    }
+    const ambiguousIds = new Set();
+    for (const layer of layers) {
+      if (layer.events.length > 1) {
+        for (const row of layer.events) ambiguousIds.add(row.record_index);
+      }
+    }
+
+    const knownSteps = [];
+    const unknownSteps = [];
+    const orderedSteps = [];
+    const withheldSteps = [];
+    for (let i = 0; i < layers.length - 1; i += 1) {
+      const earlier = layers[i];
+      const later = layers[i + 1];
+      const gap = later.timestamp_ms - earlier.timestamp_ms;
+      if (earlier.events.length !== 1 || later.events.length !== 1) {
+        withheldSteps.push({
+          reason: "ambiguous_timestamp",
+          earlier_record_indexes: earlier.events.map((row) => row.record_index),
+          later_record_indexes: later.events.map((row) => row.record_index),
+          earlier_utc: earlier.timestamp_utc,
+          later_utc: later.timestamp_utc,
+          clock_gap_ms: gap,
+          used_as_wait: false,
+        });
+        continue;
+      }
+      const from = earlier.events[0];
+      const to = later.events[0];
+      if (gap <= 0) throw new Error("invariant_duration");
+      const step = {
+        from_record_index: from.record_index,
+        to_record_index: to.record_index,
+        from_evidence_id: from.raw.evidence_id,
+        to_evidence_id: to.raw.evidence_id,
+        from_activity: from.raw.activity,
+        to_activity: to.raw.activity,
+        from_timestamp_raw: from.raw.timestamp,
+        to_timestamp_raw: to.raw.timestamp,
+        from_utc: from.timestamp_utc,
+        to_utc: to.timestamp_utc,
+        duration_ms: gap,
+        duration_text: formatDurationMs(gap).text,
+        known_vocabulary: KNOWN.has(from.raw.activity) && KNOWN.has(to.raw.activity),
+      };
+      if (step.known_vocabulary) knownSteps.push(step);
+      else unknownSteps.push(step);
+      orderedSteps.push(step);
+    }
+
+    if (fileOrderDiffers) {
+      for (const row of included) addFlag(row, "file_order_differs_from_time");
+    }
+    for (const row of included) {
+      if (ambiguousIds.has(row.record_index)) addFlag(row, "simultaneous_timestamp");
+    }
+
+    const caseFlags = new Set();
+    if (ambiguousIds.size) caseFlags.add("ambiguous_timestamp");
+    if (caseRows.some((row) => row.flags.includes("duplicate_evidence_id") || row.flags.includes("duplicate_row"))) {
+      caseFlags.add("contains_duplicate");
+    }
+    if (caseRows.some((row) => row.excluded_from_duration)) caseFlags.add("contains_excluded_rows");
+    if (caseRows.some((row) => row.flags.includes("missing_provenance"))) caseFlags.add("contains_missing_provenance");
+    if (caseRows.some((row) => row.flags.includes("unknown_activity"))) caseFlags.add("contains_unknown_activity");
+    if (fileOrderDiffers) caseFlags.add("file_order_differs_from_time");
+    const vocabularyComplete = included.some((row) => row.raw.activity === START_ACTIVITY)
+      && included.some((row) => TERMINAL.has(row.raw.activity));
+    if (!vocabularyComplete) caseFlags.add("incomplete_vocabulary");
+    if (included.length === 0) caseFlags.add("no_includable_event");
+    if (included.length < 2) caseFlags.add("partial_case");
+    if (knownSteps.length + unknownSteps.length === 0) caseFlags.add("no_ordered_step");
+
+    const span = included.length >= 2
+      ? included[included.length - 1].timestamp_ms - included[0].timestamp_ms
+      : null;
+    const knownSum = knownSteps.length ? knownSteps.reduce((sum, step) => sum + step.duration_ms, 0) : null;
+    const spanEquals = knownSum != null
+      && unknownSteps.length === 0
+      && withheldSteps.length === 0
+      && span === knownSum;
+
+    cases.push({
+      case_id: caseId,
+      record_indexes: caseRows.map((row) => row.record_index),
+      included_record_indexes: included.map((row) => row.record_index),
+      flags: sortedUnique(caseFlags),
+      vocabulary_complete: vocabularyComplete,
+      earliest_utc: included.length ? included[0].timestamp_utc : null,
+      latest_utc: included.length ? included[included.length - 1].timestamp_utc : null,
+      observed_span_ms: span,
+      observed_span_text: span == null ? null : formatDurationMs(span).text,
+      observed_span_kind: span == null ? null : "order_independent_clock_range",
+      known_step_sum_ms: knownSum,
+      known_step_sum_text: knownSum == null ? null : formatDurationMs(knownSum).text,
+      span_equals_known_step_sum: spanEquals,
+      known_steps: knownSteps,
+      unknown_steps: unknownSteps,
+      ordered_steps: orderedSteps,
+      withheld_steps: withheldSteps,
+    });
+  }
+
+  const pairMap = new Map();
+  for (const caseItem of cases) {
+    for (const step of caseItem.known_steps) {
+      const key = `${step.from_activity}\u0000${step.to_activity}`;
+      if (!pairMap.has(key)) {
+        pairMap.set(key, {
+          from_activity: step.from_activity,
+          to_activity: step.to_activity,
+          durations: [],
+          caseIds: new Set(),
+          evidence: [],
+        });
+      }
+      const bucket = pairMap.get(key);
+      bucket.durations.push(step.duration_ms);
+      bucket.caseIds.add(caseItem.case_id);
+      bucket.evidence.push({
+        case_id: caseItem.case_id,
+        from_evidence_id: step.from_evidence_id,
+        to_evidence_id: step.to_evidence_id,
+        from_record_index: step.from_record_index,
+        to_record_index: step.to_record_index,
+        duration_ms: step.duration_ms,
+      });
+    }
+  }
+
+  const aggregates = [...pairMap.values()].map((bucket) => {
+    const durations = bucket.durations;
+    const evidence = bucket.evidence.sort((a, b) => a.case_id.localeCompare(b.case_id) || a.from_record_index - b.from_record_index);
+    return {
+      from_activity: bucket.from_activity,
+      to_activity: bucket.to_activity,
+      from_gloss: activityGloss(bucket.from_activity),
+      to_gloss: activityGloss(bucket.to_activity),
+      step_count: durations.length,
+      case_count: bucket.caseIds.size,
+      case_ids: [...bucket.caseIds].sort(),
+      min_ms: Math.min(...durations),
+      max_ms: Math.max(...durations),
+      sum_ms: durations.reduce((sum, value) => sum + value, 0),
+      median_ms: medianNumber(durations),
+      median_text: formatDurationValue(medianNumber(durations)),
+      evidence,
+    };
+  }).sort((a, b) => a.from_activity.localeCompare(b.from_activity) || a.to_activity.localeCompare(b.to_activity));
+
+  const byMedian = [...aggregates].sort((a, b) => {
+    if (b.median_ms !== a.median_ms) return b.median_ms - a.median_ms;
+    if (b.max_ms !== a.max_ms) return b.max_ms - a.max_ms;
+    if (b.step_count !== a.step_count) return b.step_count - a.step_count;
+    return `${a.from_activity}\u0000${a.to_activity}`.localeCompare(`${b.from_activity}\u0000${b.to_activity}`);
+  });
+  const knownStepCases = cases.filter((item) => item.known_steps.length > 0).length;
+  const ranks = {
+    by_median: byMedian,
+    primary: byMedian[0] || null,
+    repeated_case_median: byMedian.find((item) => item.case_count >= 2) || null,
+    denominator_known_step_cases: knownStepCases,
+    denominator_all_cases: cases.length,
+    note: BOTTLENECK_NOTE,
+  };
+
+  return {
+    ok: true,
+    algorithm_version: ALGORITHM_VERSION,
+    limits: { ...LIMITS },
+    errors: [],
+    input: { data_row_count: rows.length },
+    rows,
+    unlinked_record_indexes: unlinked,
+    cases,
+    aggregates,
+    ranks,
+    quality_counts: countFlags(rows.map((row) => row.flags)),
+    case_quality_counts: countFlags(cases.map((item) => item.flags)),
+    statements: STATEMENTS,
+  };
+}
+
+function addFlag(row, flag) {
+  if (!row.flags.includes(flag)) row.flags.push(flag);
+  row.flags.sort();
+}
+
+function countFlags(groups) {
+  const counts = {};
+  for (const flags of groups) {
+    for (const flag of flags) counts[flag] = (counts[flag] || 0) + 1;
+  }
+  return counts;
+}
+
+function buildReport(analysis, meta = {}) {
+  const sha = meta.sha256 || {
+    status: "unavailable",
+    hex: null,
+    reason: "sha256 was not requested",
+    api: "crypto.subtle",
+    algorithm: "SHA-256",
+  };
+  return {
+    report_kind: "fde-evidence-box.box-w01",
+    algorithm_version: ALGORITHM_VERSION,
+    delivered_by: "rules",
+    model_used: false,
+    input_kind: meta.inputKind || "unspecified",
+    input_label: meta.filename || null,
+    input_byte_length: Number.isFinite(meta.byteLength) ? meta.byteLength : null,
+    input_byte_source: meta.byteSource || null,
+    input_bom: Boolean(meta.bom),
+    input_sha256: sha.status === "computed" ? sha.hex : "unavailable",
+    input_sha256_api: "crypto.subtle",
+    input_sha256_status: sha.status === "computed" ? "computed" : "unavailable",
+    input_sha256_reason: sha.status === "computed" ? null : (sha.reason || "unavailable"),
+    limits: analysis.limits,
+    statements: analysis.statements,
+    delivered_capabilities: DELIVERED_CAPABILITIES,
+    future_capabilities: FUTURE_CAPABILITIES,
+    proposal_animation: {
+      id: PROPOSAL_ANIMATION.id,
+      delivered: PROPOSAL_ANIMATION.delivered,
+      measured_improvement: false,
+      title: PROPOSAL_ANIMATION.title,
+      note: PROPOSAL_ANIMATION.note,
+    },
+    summary: {
+      ok: analysis.ok,
+      data_row_count: analysis.input ? analysis.input.data_row_count : 0,
+      case_count: analysis.cases.length,
+      known_step_case_count: analysis.ranks.denominator_known_step_cases,
+      vocabulary_complete_case_count: analysis.cases.filter((item) => item.vocabulary_complete).length,
+      unlinked_event_count: analysis.unlinked_record_indexes.length,
+      known_step_count: analysis.cases.reduce((sum, item) => sum + item.known_steps.length, 0),
+      quality_counts: analysis.quality_counts,
+      case_quality_counts: analysis.case_quality_counts,
+    },
+    bottleneck: {
+      primary: briefPair(analysis.ranks.primary),
+      repeated_case_median: briefPair(analysis.ranks.repeated_case_median),
+      denominator_known_step_cases: analysis.ranks.denominator_known_step_cases,
+      denominator_all_cases: analysis.ranks.denominator_all_cases,
+      note: analysis.ranks.note,
+    },
+    cases: analysis.cases.map((item) => ({
+      case_id: item.case_id,
+      flags: item.flags,
+      vocabulary_complete: item.vocabulary_complete,
+      observed_span_ms: item.observed_span_ms,
+      observed_span_text: item.observed_span_text,
+      observed_span_kind: item.observed_span_kind,
+      known_step_sum_ms: item.known_step_sum_ms,
+      span_equals_known_step_sum: item.span_equals_known_step_sum,
+      known_steps: item.known_steps,
+      unknown_steps: item.unknown_steps,
+      ordered_steps: item.ordered_steps,
+      withheld_steps: item.withheld_steps,
+    })),
+    rows: analysis.rows.map((row) => ({
+      record_index: row.record_index,
+      raw: row.raw,
+      flags: row.flags,
+      excluded_from_duration: row.excluded_from_duration,
+      exclusion_reasons: row.exclusion_reasons,
+      timestamp_utc: row.timestamp_utc,
+      offset_minutes: row.offset_minutes,
+      evidence_id: row.raw.evidence_id,
+    })),
+    errors: analysis.errors,
+    non_deterministic: {
+      exported_at_iso: meta.exportedAt || null,
+      note: "exported_at_iso 来自导出时的时钟，不参与间隔计算。",
+    },
+  };
+}
+
+function briefPair(pair) {
+  if (!pair) return null;
+  return {
+    from_activity: pair.from_activity,
+    to_activity: pair.to_activity,
+    from_gloss: pair.from_gloss,
+    to_gloss: pair.to_gloss,
+    median_ms: pair.median_ms,
+    median_text: pair.median_text,
+    min_ms: pair.min_ms,
+    max_ms: pair.max_ms,
+    sum_ms: pair.sum_ms,
+    step_count: pair.step_count,
+    case_count: pair.case_count,
+    case_ids: pair.case_ids,
+    evidence: pair.evidence,
+  };
+}
+
+function stringifyReport(report) {
+  return `${JSON.stringify(report, null, 2).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026")}\n`;
+}
+
+function rowMatchesFilter(row, filter) {
+  const selectedCase = filter && filter.caseId ? filter.caseId : "";
+  const selectedFlag = filter && filter.flag ? filter.flag : "";
+  const text = filter && filter.text ? filter.text : "";
+  if (selectedCase && row.raw.case_id !== selectedCase) return false;
+  if (selectedFlag && !row.flags.includes(selectedFlag)) return false;
+  if (filter && filter.flaggedOnly && row.flags.length === 0) return false;
+  if (text) {
+    const haystack = [
+      row.raw.case_id,
+      row.raw.activity,
+      row.raw.timestamp,
+      row.raw.role,
+      row.raw.source,
+      row.raw.evidence_id,
+      row.activity_gloss,
+      row.flags.join(" "),
+    ].join("\n");
+    if (!haystack.includes(text)) return false;
+  }
+  return true;
+}
+
+function installEvidenceApi(target = globalThis) {
+  target.FDE_EVIDENCE = {
+    ALGORITHM_VERSION,
+    LIMITS,
+    analyzeCsvText,
+    buildReport,
+    stringifyReport,
+    decodeUtf8,
+    digestSha256,
+    serializeEventsCsv,
+    neutralizeSpreadsheetFormula,
+    formatDurationMs,
+    formatDurationValue,
+    parseTimestamp,
+    rowMatchesFilter,
+    STATEMENTS,
+    FUTURE_CAPABILITIES,
+    DELIVERED_CAPABILITIES,
+    PROPOSAL_ANIMATION,
+    ROW_FLAG_GLOSS,
+    CASE_FLAG_GLOSS,
+  };
+}
+
+installEvidenceApi();
+
+
+function autoplayAllowed(reducedMotion) {
+  return reducedMotion !== true;
+}
+
+function mountEvidenceBox(doc, env) {
+  const app = doc.getElementById("app");
+  if (!app) throw new Error("missing #app");
+  const view = doc.defaultView;
+  const media = view.matchMedia("(prefers-reduced-motion: reduce)");
+  const state = {
+    token: 0,
+    pending: null,
+    analysis: null,
+    meta: null,
+    sha: null,
+    highlight: new Set(),
+    cursor: 0,
+    proposalCursor: 0,
+    timer: null,
+    playing: false,
+    reduced: media.matches,
+    lastUrl: null,
+    progress: null,
+    observedNodes: [],
+    proposalNodes: [],
+  };
+
+  const h = (tag, props = {}, kids = []) => {
+    const node = doc.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+      if (value == null || value === false || key === "on") continue;
+      if (key === "text") node.textContent = String(value);
+      else node.setAttribute(key, String(value));
+    }
+    if (props.on) {
+      for (const [type, fn] of Object.entries(props.on)) node.addEventListener(type, fn);
+    }
+    for (const kid of kids) {
+      if (kid == null || kid === false) continue;
+      node.append(kid.nodeType ? kid : doc.createTextNode(String(kid)));
+    }
+    return node;
+  };
+
+  const top = h("header", { class: "top wrap" }, [
+    h("div", { text: "FDE Evidence Box" }),
+    h("div", { text: "BOX-W01 · 离线只读" }),
+  ]);
+  const hero = h("section", { class: "hero wrap" }, [
+    h("div", {}, [
+      h("p", { class: "kicker", text: "规则计算 · 不是模型" }),
+      h("h1", { text: "报价事件证据盒" }),
+      h("p", { class: "lede", text: "导入一份事件表，查看原文、质量旗标，以及时间戳能够支持的间隔。间隔旁边写着个案分母。这一页不补全缺失活动，也不给出收益数字。" }),
+    ]),
+    h("div", {}, [
+      h("div", { class: "rail", "aria-hidden": "true" }, [
+        h("span", { class: "rail-line" }),
+        h("span", { class: "rail-dot" }),
+        h("span", { class: "rail-caption", text: "页眉上的移动只是装饰，不是这份数据的测量。" }),
+      ]),
+      h("div", { class: "badges", id: "capability-badges" }),
+    ]),
+  ]);
+  const banner = h("p", { class: "banner wrap", text: "内嵌示例是合成的工业装备报价事件，不是客户档案。用户自行选择的文件不会被当成已经证实的业务收益。本页不扫描文件夹，不自动读取磁盘，不联网。" });
+  const panel = h("section", { class: "panel wrap", id: "import-panel" });
+  const errorBox = h("div", { class: "error wrap", id: "error-box", role: "alert" });
+  const status = h("p", { class: "status wrap", id: "status-line", role: "status", text: "还没有导入。" });
+  const results = h("div", { id: "results" });
+  results.hidden = true;
+  const future = h("section", { class: "wrap section", id: "future-section" });
+  const footer = h("footer", { class: "footer wrap", id: "algorithm-version" });
+  app.append(top, hero, banner, panel, errorBox, status, results, future, footer);
+  if (state.reduced) doc.body.classList.add("reduce-motion");
+  media.addEventListener("change", () => {
+    state.reduced = media.matches;
+    doc.body.classList.toggle("reduce-motion", state.reduced);
+    if (state.reduced) stopPlayback();
+  });
+
+  const badges = hero.querySelector("#capability-badges");
+  badges.append(
+    h("span", { class: "badge solid", text: "合成样本只指标记的示例" }),
+    h("span", { class: "badge rules", text: "规则计算 · 已交付" }),
+    h("span", { class: "badge future", text: "模型推断 · 未交付" }),
+  );
+
+  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain" });
+  const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
+  const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
+  const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
+  const clearButton = h("button", { id: "clear-session", class: "secondary", type: "button", text: "清除本会话" });
+  const choice = h("p", { id: "choice-line", text: "尚未选择文件，也没有准备样本。内容尚未读取。" });
+  panel.append(
+    h("p", { class: "index", text: "01  导入" }),
+    h("h2", { text: "选择一份 CSV" }),
+    h("p", { text: `上限 ${LIMITS.maxFileBytes} 字节、${LIMITS.maxDataRows} 行、每字段 ${LIMITS.maxFieldChars} 个 Unicode 码位。超过上限会整份拒绝，不截断后继续算。编码需为 UTF-8，可带 BOM，字段可用引号。` }),
+    h("div", { class: "grid-2" }, [
+      h("div", {}, [h("p", { text: "从本机选择。选择本身不会读取内容。" }), fileInput, choice]),
+      h("div", {}, [h("p", { text: "或使用随页面内嵌的合成样本。准备之后仍要确认。" }), armSample]),
+    ]),
+    h("label", { class: "check" }, [checkbox, h("span", { text: "我有权在这一次导入中使用所选内容。确认只留在当前页面内存里；清除后，或下一次导入前，都要重新确认。" })]),
+    h("div", { class: "actions" }, [importButton, clearButton]),
+  );
+
+  const summary = h("div", { id: "summary" });
+  const statements = h("div", { class: "split", id: "statements" });
+  const chips = h("div", { class: "chips", id: "flag-chips" });
+  const filters = h("div", { class: "filters" });
+  const caseFilter = h("select", { id: "case-filter" });
+  const flagFilter = h("select", { id: "flag-filter" });
+  const flaggedOnly = h("input", { id: "flagged-only", type: "checkbox" });
+  const textFilter = h("input", { id: "text-filter", type: "text", spellcheck: "false", placeholder: "原文子串，区分大小写" });
+  filters.append(
+    caseFilter,
+    flagFilter,
+    h("label", { class: "check" }, [flaggedOnly, h("span", { text: "只看有旗标的行" })]),
+    textFilter,
+    h("span", { id: "visible-count" }),
+  );
+  const detail = h("div", { class: "detail", id: "event-detail" }, [h("p", { text: "选择一行查看原文。" })]);
+  const tableScroll = h("div", { class: "table-scroll" });
+  const table = h("table", { id: "event-table" });
+  const caption = h("caption", { text: "原始事件表。行序是文件顺序。时间顺序只在下方个案路径里使用。高亮来自你点过的证据，不是责任认定。列较多时可横向滚动。" });
+  const thead = h("thead");
+  const headRow = h("tr");
+  for (const label of ["#", "个案", "活动", "原始时间", "UTC", "角色", "来源", "证据编号", "旗标"]) {
+    headRow.append(h("th", { text: label, scope: "col" }));
+  }
+  thead.append(headRow);
+  const tbody = h("tbody");
+  table.append(caption, thead, tbody);
+  tableScroll.append(table);
+  const caseList = h("div", { class: "cases", id: "case-list" });
+  const bottleneck = h("div", { class: "bottleneck", id: "bottleneck" });
+  const theater = h("section", { class: "theater", id: "theater", tabindex: "0" });
+  const observedStage = h("div", { class: "stage", id: "observed-stage" });
+  const proposalStage = h("div", { class: "stage", id: "proposal-stage" });
+  const observedLabel = h("p", { id: "observed-step-label" });
+  const proposalLabel = h("p", { id: "proposal-step-label" });
+  const playButton = h("button", { id: "play-toggle", type: "button", text: "播放", "aria-pressed": "false" });
+  const stepBack = h("button", { id: "step-back", type: "button", text: "上一步" });
+  const stepForward = h("button", { id: "step-forward", type: "button", text: "下一步" });
+  const speed = h("select", { id: "speed", "aria-label": "速度" });
+  for (const [value, label] of [["0.5", "0.5×"], ["1", "1×"], ["2", "2×"]]) {
+    const option = h("option", { value, text: label });
+    if (value === "1") option.setAttribute("selected", "selected");
+    speed.append(option);
+  }
+  const theaterCase = h("select", { id: "theater-case", class: "case-picker", "aria-label": "回放个案" });
+  theater.append(
+    h("p", { class: "index", text: "05  回放与提案" }),
+    h("h2", { text: "观测回放，以及一张提案图" }),
+    h("div", { class: "transport" }, [theaterCase, playButton, stepBack, stepForward, speed]),
+    h("div", { class: "stages" }, [
+      h("div", {}, [h("h3", { text: "观测" }), observedStage, observedLabel]),
+      h("div", {}, [h("h3", { text: "提案 · 不是观测改善" }), proposalStage, proposalLabel]),
+    ]),
+    h("p", { class: "proposal-note", text: PROPOSAL_ANIMATION.note }),
+    h("p", { class: "muted", text: "焦点在这个深色区域时：空格播放或暂停，左右方向键逐步，Home / End 到两端。减少动态时不自动播放。" }),
+  );
+  const exportJson = h("button", { id: "export-json", type: "button", text: "下载 JSON 报告", disabled: "disabled" });
+  const exportCsv = h("button", { id: "export-csv", class: "secondary", type: "button", text: "下载消毒后的 CSV", disabled: "disabled" });
+  const shaStatus = h("p", { id: "sha256-status", class: "mono", text: "尚未计算。" });
+  const inputKind = h("p", { id: "input-kind", text: "尚未载入。" });
+  const reportPreview = h("pre", { id: "report-preview", class: "mono" });
+  reportPreview.hidden = true;
+
+  results.append(
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "02  原文与旗标" }),
+      h("h2", { text: "这次导入看到了什么" }),
+      inputKind,
+      summary,
+      statements,
+      h("p", { id: "clock-note", text: "持续时间是绝对时刻之差。单位写在数字旁边。1 天 = 86400000 毫秒，不是工作日。原始时间不会按浏览器时区改写。" }),
+      chips,
+      filters,
+      detail,
+      tableScroll,
+    ]),
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "03  个案路径" }),
+      h("h2", { text: "只把能排序的记录连起来" }),
+      h("p", { text: "少数文件不能说明整条工作流已经被理解。没出现的活动留空，不补。" }),
+      caseList,
+    ]),
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "04  间隔与分母" }),
+      h("h2", { text: "已知活动之间的等待" }),
+      h("p", { text: "下面两张卡片是描述性排序。它们不指出谁造成了等待。" }),
+      bottleneck,
+    ]),
+    h("div", { class: "wrap" }, [theater]),
+    h("section", { class: "wrap section" }, [
+      h("p", { class: "index", text: "06  导出" }),
+      h("h2", { text: "报告留在本机" }),
+      h("div", { class: "actions" }, [exportJson, exportCsv]),
+      h("p", { text: "SHA-256 只在 crypto.subtle 可用时计算。不可用就写 unavailable，不另造一个哈希。" }),
+      shaStatus,
+      reportPreview,
+    ]),
+  );
+
+  future.append(
+    h("p", { class: "index", text: "未交付" }),
+    h("h2", { text: "这些能力不在这一页里" }),
+  );
+  const futureGrid = h("div", { class: "future" });
+  for (const item of FUTURE_CAPABILITIES) {
+    futureGrid.append(h("div", {}, [
+      h("strong", { text: item.label }),
+      h("p", { text: "未交付。本原型没有实现它。" }),
+    ]));
+  }
+  for (const item of DELIVERED_CAPABILITIES) {
+    futureGrid.append(h("div", {}, [
+      h("strong", { text: item.label }),
+      h("p", { text: "已交付，方法是规则。" }),
+    ]));
+  }
+  future.append(futureGrid);
+  footer.textContent = `算法 ${ALGORITHM_VERSION}。模型未使用。清除会丢掉本次导入，不写入浏览器存储。`;
+
+  function setStatus(text) { status.textContent = text; }
+  function syncImportButton() { importButton.disabled = !(checkbox.checked && state.pending); }
+
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
+    state.pending = file ? { type: "file", file } : null;
+    checkbox.checked = false;
+    syncImportButton();
+    choice.textContent = file ? `已选择 ${file.name}（${file.size} 字节）。尚未读取内容。` : "尚未选择文件。内容尚未读取。";
+    setStatus(choice.textContent);
+  });
+  armSample.addEventListener("click", () => {
+    state.pending = { type: "sample" };
+    fileInput.value = "";
+    checkbox.checked = false;
+    syncImportButton();
+    choice.textContent = "已准备内嵌合成样本。尚未分析。";
+    setStatus(choice.textContent);
+  });
+  checkbox.addEventListener("change", syncImportButton);
+  importButton.addEventListener("click", () => { onImport().catch((error) => showFailure(error)); });
+  clearButton.addEventListener("click", clearSession);
+  caseFilter.addEventListener("change", renderTable);
+  flagFilter.addEventListener("change", renderTable);
+  flaggedOnly.addEventListener("change", renderTable);
+  textFilter.addEventListener("input", renderTable);
+  playButton.addEventListener("click", togglePlay);
+  stepBack.addEventListener("click", () => userStep(-1));
+  stepForward.addEventListener("click", () => userStep(1));
+  speed.addEventListener("change", () => { if (state.playing) startTimer(); });
+  theaterCase.addEventListener("change", () => {
+    stopPlayback();
+    state.cursor = 0;
+    buildObserved();
+    updatePlaybackLabels();
+  });
+  theater.addEventListener("keydown", onTheaterKey);
+  exportJson.addEventListener("click", () => {
+    if (!state.analysis || !state.meta) return;
+    const text = currentReportText();
+    reportPreview.hidden = false;
+    reportPreview.textContent = text;
+    downloadText("fde-evidence-box-report.json", "application/json;charset=utf-8", text);
+  });
+  exportCsv.addEventListener("click", () => {
+    if (!state.analysis || !state.analysis.rows.length) return;
+    downloadText("fde-evidence-box-events-sanitized.csv", "text/csv;charset=utf-8", serializeEventsCsv(state.analysis.rows));
+  });
+
+  function showFailure(error) {
+    errorBox.textContent = error && error.message ? String(error.message) : "读取失败。";
+    setStatus("读取失败。");
+  }
+
+  async function onImport() {
+    if (!checkbox.checked || !state.pending) return;
+    const token = ++state.token;
+    const pending = state.pending;
+    stopPlayback();
+    errorBox.textContent = "";
+    setStatus("正在读取。");
+    const loaded = await loadPending(pending, token);
+    if (!loaded || token !== state.token) return;
+    const analysis = loaded.early || analyzeCsvText(loaded.text, { byteLength: loaded.byteLength });
+    const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
+    if (token !== state.token) return;
+    state.analysis = analysis;
+    state.sha = sha;
+    state.meta = {
+      filename: loaded.filename,
+      inputKind: loaded.inputKind,
+      byteLength: loaded.byteLength,
+      byteSource: loaded.byteSource,
+      bom: loaded.bom,
+    };
+    state.highlight = new Set();
+    state.cursor = 0;
+    state.proposalCursor = 0;
+    checkbox.checked = false;
+    syncImportButton();
+    renderAnalysis();
+    setStatus(analysis.ok ? "导入完成。若要再次导入，需要重新确认。" : "导入被拒绝。可以下载错误报告，或清除后重试。");
+  }
+
+  async function loadPending(pending, token) {
+    if (pending.type === "sample") {
+      const bytes = new TextEncoder().encode(env.sampleCsv);
+      return {
+        text: env.sampleCsv,
+        bytes,
+        filename: env.sampleName,
+        inputKind: "embedded_sample",
+        byteLength: bytes.byteLength,
+        byteSource: "utf-8 text of the embedded sample",
+        bom: false,
+      };
+    }
+    const file = pending.file;
+    if (file.size > LIMITS.maxFileBytes) {
+      return {
+        early: rejection("file_too_large", { byte_length: file.size, limit: LIMITS.maxFileBytes }),
+        bytes: null,
+        filename: file.name,
+        inputKind: "local_file",
+        byteLength: file.size,
+        byteSource: "file.size only; contents not read",
+        bom: false,
+        shaOverride: {
+          status: "unavailable",
+          hex: null,
+          reason: "file was not read because it exceeds the byte limit",
+          api: "crypto.subtle",
+          algorithm: "SHA-256",
+        },
+      };
+    }
+    const bytes = new Uint8Array(await readArrayBuffer(file));
+    if (token !== state.token) return null;
+    const decoded = decodeUtf8(bytes);
+    if (!decoded.ok) {
+      return {
+        early: rejection("invalid_utf8"),
+        bytes,
+        filename: file.name,
+        inputKind: "local_file",
+        byteLength: bytes.byteLength,
+        byteSource: "original file bytes",
+        bom: decoded.bom,
+      };
+    }
+    return {
+      text: decoded.text,
+      bytes,
+      filename: file.name,
+      inputKind: "local_file",
+      byteLength: bytes.byteLength,
+      byteSource: "original file bytes",
+      bom: decoded.bom,
+    };
+  }
+
+  function readArrayBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener("load", () => resolve(reader.result));
+      reader.addEventListener("error", () => reject(reader.error || new Error("无法读取文件")));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function renderAnalysis() {
+    const analysis = state.analysis;
+    exportJson.disabled = false;
+    exportCsv.disabled = !(analysis && analysis.rows && analysis.rows.length);
+    inputKind.textContent = state.meta.inputKind === "embedded_sample"
+      ? `当前载入：内嵌合成样本（${state.meta.filename}）。`
+      : `当前载入：用户选择的本地文件（${state.meta.filename}）。这不是合成样本徽章。`;
+    if (String(state.meta.byteSource || "").includes("not read")) {
+      choice.textContent = `已选择 ${state.meta.filename}（${state.meta.byteLength} 字节）。内容未读取。`;
+    } else if (state.meta.inputKind === "embedded_sample") {
+      choice.textContent = "已分析内嵌合成样本。确认已消耗，再次导入需要重新确认。";
+    } else {
+      choice.textContent = `已读取 ${state.meta.filename}（${state.meta.byteLength} 字节）。确认已消耗，再次导入需要重新确认。`;
+    }
+    shaStatus.textContent = state.sha && state.sha.status === "computed"
+      ? state.sha.hex
+      : `unavailable（不可用）${state.sha && state.sha.reason ? `：${state.sha.reason}` : ""}`;
+    reportPreview.hidden = true;
+    reportPreview.textContent = "";
+    if (!analysis.ok) {
+      results.hidden = true;
+      errorBox.textContent = analysis.errors.map((item) => item.message).join("\n");
+      return;
+    }
+    errorBox.textContent = "";
+    results.hidden = false;
+    renderSummary();
+    renderStatements();
+    renderChips();
+    renderFilters();
+    renderTable();
+    renderCases();
+    renderBottleneck();
+    renderTheaterCaseOptions();
+    buildObserved();
+    buildProposal();
+    updatePlaybackLabels();
+    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+  }
+
+  function renderSummary() {
+    const analysis = state.analysis;
+    const cards = [
+      ["记录", String(analysis.rows.length)],
+      ["个案编号", String(analysis.cases.length)],
+      ["有已知步骤的个案", `${analysis.ranks.denominator_known_step_cases} / ${analysis.ranks.denominator_all_cases}`],
+      ["词表内完整", String(analysis.cases.filter((item) => item.vocabulary_complete).length)],
+    ];
+    summary.replaceChildren(h("div", { class: "stats", id: "summary-cards" }, cards.map(([label, value]) => (
+      h("div", { class: "stat" }, [h("b", { text: value }), h("span", { text: label })])
+    ))));
+  }
+
+  function renderStatements() {
+    statements.replaceChildren(
+      h("div", { class: "observed" }, [h("h3", { text: "观察到" }), h("ul", {}, state.analysis.statements.observed.map((line) => h("li", { text: line })))]),
+      h("div", { class: "inferred" }, [h("h3", { text: "没有推断" }), h("ul", {}, state.analysis.statements.not_inferred.map((line) => h("li", { text: line })))]),
+    );
+  }
+
+  function renderChips() {
+    const entries = Object.entries(state.analysis.quality_counts).sort((a, b) => a[0].localeCompare(b[0]));
+    chips.replaceChildren(...entries.map(([flag, count]) => {
+      const gloss = ROW_FLAG_GLOSS[flag];
+      return h("button", {
+        type: "button",
+        class: `chip ${gloss ? gloss.tone : ""}`,
+        on: { click: () => { flagFilter.value = flag; renderTable(); } },
+        text: `${flag} · ${gloss ? gloss.label : flag} · ${count}`,
+      });
+    }));
+  }
+
+  function renderFilters() {
+    const currentCase = caseFilter.value;
+    const currentFlag = flagFilter.value;
+    caseFilter.replaceChildren(h("option", { value: "", text: "全部个案" }));
+    for (const item of state.analysis.cases) caseFilter.append(h("option", { value: item.case_id, text: item.case_id }));
+    caseFilter.append(h("option", { value: "__unlinked__", text: "没有个案编号" }));
+    flagFilter.replaceChildren(h("option", { value: "", text: "全部旗标" }));
+    for (const flag of Object.keys(ROW_FLAG_GLOSS).sort()) flagFilter.append(h("option", { value: flag, text: flag }));
+    if ([...caseFilter.options].some((option) => option.value === currentCase)) caseFilter.value = currentCase;
+    if ([...flagFilter.options].some((option) => option.value === currentFlag)) flagFilter.value = currentFlag;
+  }
+
+  function currentFilter() {
+    return {
+      caseId: caseFilter.value === "__unlinked__" ? "" : caseFilter.value,
+      flag: flagFilter.value,
+      flaggedOnly: flaggedOnly.checked,
+      text: textFilter.value,
+      unlinkedOnly: caseFilter.value === "__unlinked__",
+    };
+  }
+
+  function renderTable() {
+    if (!state.analysis || !state.analysis.ok) return;
+    const filter = currentFilter();
+    tbody.replaceChildren();
+    let visible = 0;
+    for (const row of state.analysis.rows) {
+      if (filter.unlinkedOnly && row.raw.case_id) continue;
+      if (!rowMatchesFilter(row, filter)) continue;
+      visible += 1;
+      const tr = h("tr", { "data-record": String(row.record_index), tabindex: "0" });
+      if (state.highlight.has(row.record_index)) tr.classList.add("is-hit");
+      const select = () => showDetail(row);
+      tr.addEventListener("click", select);
+      tr.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select();
+        }
+      });
+      const activity = row.raw.activity ? `${row.raw.activity} · ${row.activity_gloss}` : "（空）";
+      const cells = [
+        String(row.record_index),
+        row.raw.case_id || "（空）",
+        activity,
+        row.raw.timestamp || "（空）",
+        row.timestamp_utc || "—",
+        row.raw.role || "（空）",
+        row.raw.source || "（空）",
+        row.raw.evidence_id || "（空）",
+      ];
+      cells.forEach((value, index) => {
+        const td = h("td", { text: value });
+        if (index === 2 || index === 6) td.classList.add("raw");
+        if (index === 3 || index === 4 || index === 7) td.classList.add("mono");
+        tr.append(td);
+      });
+      const flagCell = h("td");
+      if (!row.flags.length) flagCell.textContent = "无";
+      for (const flag of row.flags) {
+        const gloss = ROW_FLAG_GLOSS[flag];
+        flagCell.append(h("span", { class: `flag ${gloss ? gloss.tone : ""}`, text: flag }));
+      }
+      tr.append(flagCell);
+      tbody.append(tr);
+    }
+    const counter = filters.querySelector("#visible-count");
+    counter.textContent = `表格显示 ${visible} / ${state.analysis.rows.length} 行。筛选不改变间隔。`;
+  }
+
+  function showDetail(row) {
+    const pairs = [
+      ["record_index", String(row.record_index)],
+      ["case_id", row.raw.case_id || "（空）"],
+      ["activity", row.raw.activity || "（空）"],
+      ["activity_gloss", row.activity_gloss || "（空）"],
+      ["timestamp", row.raw.timestamp || "（空）"],
+      ["timestamp_utc", row.timestamp_utc || "（无）"],
+      ["offset_minutes", row.offset_minutes == null ? "（无）" : String(row.offset_minutes)],
+      ["role", row.raw.role || "（空）"],
+      ["source", row.raw.source || "（空）"],
+      ["evidence_id", row.raw.evidence_id || "（空）"],
+      ["flags", row.flags.join(", ") || "无"],
+      ["excluded_from_duration", row.excluded_from_duration ? "yes" : "no"],
+    ];
+    detail.replaceChildren(h("dl", {}, pairs.flatMap(([key, value]) => [h("dt", { text: key }), h("dd", { text: value })])));
+  }
+
+  function renderCases() {
+    caseList.replaceChildren();
+    for (const item of state.analysis.cases) {
+      const card = h("article", { class: "case" });
+      card.append(h("h3", { text: item.case_id }));
+      const flagRow = h("div", { class: "chips" });
+      if (!item.flags.length) flagRow.append(h("span", { class: "flag info", text: "没有个案旗标" }));
+      for (const flag of item.flags) {
+        const gloss = CASE_FLAG_GLOSS[flag];
+        flagRow.append(h("span", { class: `flag ${gloss ? gloss.tone : ""}`, text: `${flag} · ${gloss ? gloss.label : ""}` }));
+      }
+      card.append(flagRow);
+      const spanText = item.observed_span_ms == null
+        ? "可纳入的记录不足两条，没有时钟跨度。"
+        : `最早到最晚的时钟跨度 ${item.observed_span_text}（${item.observed_span_ms} 毫秒）。${item.span_equals_known_step_sum ? "它等于已知步骤之和。" : "它不等于已知步骤之和，不能把它当成一条已经排好的过程时间。"}`;
+      card.append(h("p", { text: spanText }));
+      const path = h("div", { class: "path" });
+      const included = item.included_record_indexes.map((index) => state.analysis.rows[index - 1]);
+      included.forEach((row, index) => {
+        path.append(h("div", { class: "step" }, [
+          h("b", { text: row.raw.activity || "（空）" }),
+          h("small", { text: row.activity_gloss || "" }),
+          h("small", { text: row.raw.evidence_id || "无证据编号" }),
+          h("small", { text: row.raw.timestamp || "" }),
+        ]));
+        const step = item.ordered_steps[index];
+        if (step && included[index + 1] && step.to_record_index === included[index + 1].record_index) {
+          path.append(h("div", { class: "gap", text: step.known_vocabulary ? step.duration_text : `${step.duration_text} · 含词表外活动` }));
+        }
+      });
+      if (item.withheld_steps.length) {
+        path.append(h("div", { class: "gap", text: "有同时刻记录，顺序间隔已停用。" }));
+      }
+      card.append(path);
+      caseList.append(card);
+    }
+  }
+
+  function renderBottleneck() {
+    bottleneck.replaceChildren(
+      bottleneckCard("bottleneck-primary", "全部已知间隔里中位数最长", state.analysis.ranks.primary),
+      bottleneckCard("bottleneck-repeated", "至少出现在 2 个个案中，中位数最长", state.analysis.ranks.repeated_case_median),
+    );
+  }
+
+  function bottleneckCard(id, title, pair) {
+    const article = h("article", { id });
+    article.append(h("h3", { text: title }));
+    if (!pair) {
+      article.append(h("p", { text: "没有足够的已知活动间隔。没有编造瓶颈。" }));
+      return article;
+    }
+    article.append(h("strong", { text: pair.median_text }));
+    article.append(h("p", { text: `${pair.from_activity} → ${pair.to_activity}` }));
+    article.append(h("p", { text: `${pair.from_gloss} → ${pair.to_gloss}` }));
+    article.append(h("p", { class: "fraction", text: `${pair.case_count} / ${state.analysis.ranks.denominator_known_step_cases} 个有已知步骤的个案；${pair.case_count} / ${state.analysis.ranks.denominator_all_cases} 个出现过的个案编号。步骤 ${pair.step_count} 条。` }));
+    article.append(h("p", { text: state.analysis.ranks.note }));
+    const list = h("div", { class: "actions" });
+    for (const item of pair.evidence) {
+      list.append(h("button", {
+        type: "button",
+        class: "secondary evidence-jump",
+        text: `${item.case_id} ${item.from_evidence_id} → ${item.to_evidence_id}`,
+        on: { click: () => highlightRecords([item.from_record_index, item.to_record_index]) },
+      }));
+    }
+    article.append(list);
+    return article;
+  }
+
+  function highlightRecords(indexes) {
+    state.highlight = new Set(indexes);
+    renderTable();
+    const first = tbody.querySelector("tr.is-hit");
+    if (first) first.scrollIntoView({ block: "center", behavior: state.reduced ? "auto" : "smooth" });
+  }
+
+  function renderTheaterCaseOptions() {
+    const previous = theaterCase.value;
+    theaterCase.replaceChildren();
+    for (const item of state.analysis.cases) theaterCase.append(h("option", { value: item.case_id, text: item.case_id }));
+    const preferred = defaultCaseId(state.analysis);
+    theaterCase.value = [...theaterCase.options].some((option) => option.value === previous) && previous ? previous : preferred;
+  }
+
+  function currentCase() {
+    if (!state.analysis || !state.analysis.ok) return null;
+    return state.analysis.cases.find((item) => item.case_id === theaterCase.value) || null;
+  }
+
+  function buildObserved() {
+    const item = currentCase();
+    state.observedNodes = [];
+    state.progress = null;
+    observedStage.replaceChildren();
+    if (!item) {
+      observedStage.append(h("p", { text: "没有个案。" }));
+      return;
+    }
+    const included = item.included_record_indexes.map((index) => state.analysis.rows[index - 1]);
+    if (!included.length) {
+      observedStage.append(h("p", { text: "这个个案没有可纳入路径的记录。观测侧保持静止。" }));
+      return;
+    }
+    const nodes = h("div", { class: "nodes" });
+    included.forEach((row, index) => {
+      const node = h("div", { class: "node", "data-node": String(index) }, [
+        h("b", { text: row.raw.activity || "（空）" }),
+        h("small", { text: row.raw.evidence_id || "无证据编号" }),
+        h("small", { text: row.flags.includes("simultaneous_timestamp") ? "同时刻，不排序" : (row.timestamp_utc || "") }),
+      ]);
+      state.observedNodes.push(node);
+      nodes.append(node);
+    });
+    const bar = h("span");
+    state.progress = bar;
+    observedStage.append(nodes, h("div", { class: "track" }, [bar]));
+    if (item.withheld_steps.length || item.ordered_steps.length === 0) {
+      observedStage.append(h("p", { text: "没有可严格排序的步骤，所以这里不播放等待。上面的节点只是记录本身。" }));
+    }
+    updateCursor();
+  }
+
+  function buildProposal() {
+    state.proposalNodes = [];
+    proposalStage.replaceChildren();
+    const row = h("div", { class: "nodes" });
+    PROPOSAL_ANIMATION.beats.forEach((beat, index) => {
+      const kids = [h("b", { text: beat.label }), h("small", { text: beat.code })];
+      if (beat.alongside_label) kids.push(h("small", { text: `并列：${beat.alongside_label}` }));
+      if (beat.compact) kids.push(h("small", { text: "绘图上放在一起。没有分钟数。" }));
+      const node = h("div", { class: "node", "data-proposal": String(index) }, kids);
+      state.proposalNodes.push(node);
+      row.append(node);
+    });
+    proposalStage.append(row);
+    updateProposal();
+  }
+
+  function updateCursor() {
+    state.observedNodes.forEach((node, index) => node.classList.toggle("is-current", index === state.cursor));
+    const count = state.observedNodes.length;
+    if (state.progress) {
+      const scale = count > 1 ? state.cursor / (count - 1) : 0;
+      state.progress.style.transform = `scaleX(${scale})`;
+    }
+  }
+
+  function updateProposal() {
+    state.proposalNodes.forEach((node, index) => node.classList.toggle("is-current", index === state.proposalCursor));
+  }
+
+  function updatePlaybackLabels() {
+    const item = currentCase();
+    updateCursor();
+    updateProposal();
+    if (!item || !item.ordered_steps.length || item.withheld_steps.length) {
+      observedLabel.textContent = "观测：这一个案没有可播放的顺序间隔。";
+    } else if (state.cursor === 0) {
+      observedLabel.textContent = `观测起点 1 / ${item.included_record_indexes.length}。还没有间隔。`;
+    } else {
+      const step = item.ordered_steps[state.cursor - 1];
+      observedLabel.textContent = step
+        ? `观测 ${state.cursor} / ${item.ordered_steps.length}：${step.duration_text}。${step.known_vocabulary ? "两端都在词表内。" : "含词表外活动，只显示原文。"}`
+        : "观测步骤无法对应。";
+    }
+    const beat = PROPOSAL_ANIMATION.beats[state.proposalCursor];
+    proposalLabel.textContent = `提案示意 ${state.proposalCursor + 1} / ${PROPOSAL_ANIMATION.beats.length}：${beat.label}。没有对应的观测缩短。`;
+    playButton.textContent = state.playing ? "暂停" : "播放";
+    playButton.setAttribute("aria-pressed", state.playing ? "true" : "false");
+  }
+
+  function playable() {
+    const item = currentCase();
+    return Boolean(item && item.ordered_steps.length && item.withheld_steps.length === 0);
+  }
+
+  function atEnd() {
+    const item = currentCase();
+    const observedDone = !playable() || state.cursor >= item.included_record_indexes.length - 1;
+    return observedDone && state.proposalCursor >= PROPOSAL_ANIMATION.beats.length - 1;
+  }
+
+  function advance(direction) {
+    const item = currentCase();
+    if (playable()) {
+      const max = item.included_record_indexes.length - 1;
+      state.cursor = Math.min(max, Math.max(0, state.cursor + direction));
+    }
+    const propMax = PROPOSAL_ANIMATION.beats.length - 1;
+    state.proposalCursor = Math.min(propMax, Math.max(0, state.proposalCursor + direction));
+    updatePlaybackLabels();
+  }
+
+  function userStep(direction) {
+    stopPlayback();
+    advance(direction);
+  }
+
+  function syncMotion() {
+    state.reduced = media.matches;
+    doc.body.classList.toggle("reduce-motion", state.reduced);
+    if (state.reduced) stopPlayback();
+    return state.reduced;
+  }
+
+  function togglePlay() {
+    syncMotion();
+    if (state.playing) {
+      stopPlayback();
+      updatePlaybackLabels();
+      return;
+    }
+    if (!autoplayAllowed(state.reduced)) {
+      setStatus("减少动态已开启，自动播放停用。请使用逐步。");
+      return;
+    }
+    if (atEnd()) {
+      state.cursor = 0;
+      state.proposalCursor = 0;
+    }
+    state.playing = true;
+    advance(1);
+    startTimer();
+  }
+
+  function startTimer() {
+    if (state.timer) view.clearInterval(state.timer);
+    const pace = 900 / Number(speed.value || "1");
+    state.timer = view.setInterval(() => {
+      if (atEnd()) {
+        stopPlayback();
+        updatePlaybackLabels();
+        return;
+      }
+      advance(1);
+    }, pace);
+    updatePlaybackLabels();
+  }
+
+  function stopPlayback() {
+    if (state.timer) view.clearInterval(state.timer);
+    state.timer = null;
+    state.playing = false;
+    if (playButton.isConnected) playButton.textContent = "播放";
+    if (playButton.isConnected) playButton.setAttribute("aria-pressed", "false");
+  }
+
+  function onTheaterKey(event) {
+    const tag = event.target && event.target.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (tag === "BUTTON" && (event.key === " " || event.key === "Enter")) return;
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      userStep(1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      userStep(-1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      stopPlayback();
+      state.cursor = 0;
+      state.proposalCursor = 0;
+      updatePlaybackLabels();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      stopPlayback();
+      const item = currentCase();
+      state.cursor = item && playable() ? item.included_record_indexes.length - 1 : 0;
+      state.proposalCursor = PROPOSAL_ANIMATION.beats.length - 1;
+      updatePlaybackLabels();
+    }
+  }
+
+  function currentReportText() {
+    return stringifyReport(buildReport(state.analysis, {
+      ...state.meta,
+      sha256: state.sha,
+      exportedAt: new Date().toISOString(),
+    }));
+  }
+
+  function downloadText(filename, mime, text) {
+    if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    state.lastUrl = url;
+    const link = h("a", { href: url, download: filename, rel: "noopener" });
+    doc.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  function clearSession() {
+    state.token += 1;
+    stopPlayback();
+    if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
+    state.lastUrl = null;
+    state.pending = null;
+    state.analysis = null;
+    state.meta = null;
+    state.sha = null;
+    state.highlight = new Set();
+    state.cursor = 0;
+    state.proposalCursor = 0;
+    fileInput.value = "";
+    checkbox.checked = false;
+    textFilter.value = "";
+    flaggedOnly.checked = false;
+    caseFilter.value = "";
+    flagFilter.value = "";
+    syncImportButton();
+    errorBox.textContent = "";
+    results.hidden = true;
+    exportJson.disabled = true;
+    exportCsv.disabled = true;
+    reportPreview.hidden = true;
+    reportPreview.textContent = "";
+    shaStatus.textContent = "尚未计算。";
+    inputKind.textContent = "尚未载入。";
+    choice.textContent = "尚未选择文件，也没有准备样本。内容尚未读取。";
+    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+    tbody.replaceChildren();
+    setStatus("已清除。这次导入的内容已从页面内存丢弃，没有写入浏览器存储。");
+  }
+
+  function defaultCaseId(analysis) {
+    const preferred = analysis.cases.find((item) => item.case_id === "CASE-Q-1002" && item.ordered_steps.length && item.withheld_steps.length === 0);
+    if (preferred) return preferred.case_id;
+    const any = analysis.cases.find((item) => item.ordered_steps.length && item.withheld_steps.length === 0);
+    return (any || analysis.cases[0] || {}).case_id || "";
+  }
+}
+
+const FDE_EMBEDDED_SAMPLE_CSV = "case_id,activity,timestamp,role,source,evidence_id\nCASE-Q-1001,inquiry_received,2026-03-02T09:00:00+08:00,sales_coordinator,crm_note,E-1001\nCASE-Q-1001,requirements_logged,2026-03-02T11:30:00+08:00,application_engineer,车间表（合成）,E-1002\nCASE-Q-1001,technical_clarification,2026-03-03T10:00:00+08:00,application_engineer,\"email_log, thread-A\",E-1003\nCASE-Q-1001,configuration_drafted,2026-03-04T15:00:00+08:00,application_engineer,config_sheet,E-1004\nCASE-Q-1001,cost_estimate_prepared,2026-03-05T09:30:00+08:00,cost_analyst,cost_sheet,E-1005\nCASE-Q-1001,quotation_drafted,2026-03-05T16:00:00+08:00,quotation_specialist,\"quote_file, rev 0\",E-1006\nCASE-Q-1001,quotation_reviewed,2026-03-06T11:00:00+08:00,sales_manager,review_log,E-1007\nCASE-Q-1001,quotation_sent,2026-03-06T15:20:00+08:00,sales_coordinator,outbound_record,E-1008\nCASE-Q-1002,inquiry_received,2026-03-09T08:00:00+08:00,sales_coordinator,crm_note,E-2001\nCASE-Q-1002,requirements_logged,2026-03-09T08:40:00+08:00,application_engineer,workshop_form,E-2002\nCASE-Q-1002,technical_clarification,2026-03-09T14:00:00+08:00,application_engineer,email_log,E-2003\nCASE-Q-1002,configuration_drafted,2026-03-10T09:00:00+08:00,application_engineer,config_sheet,E-2004\nCASE-Q-1002,cost_estimate_prepared,2026-03-10T13:00:00+08:00,cost_analyst,cost_sheet,E-2005\nCASE-Q-1002,quotation_drafted,2026-03-10T17:30:00+08:00,quotation_specialist,quote_file,E-2006\nCASE-Q-1002,quotation_reviewed,2026-03-11T10:00:00+08:00,sales_manager,review_log,E-2007\nCASE-Q-1002,quotation_sent,2026-03-11T11:15:00+08:00,sales_coordinator,outbound_record,E-2008\nCASE-Q-1002,revision_requested,2026-03-12T16:00:00+08:00,customer_buyer,portal_message,E-2009\nCASE-Q-1002,quotation_revised,2026-03-13T11:00:00+08:00,quotation_specialist,quote_file,E-2010\nCASE-Q-1002,quotation_reviewed,2026-03-13T15:00:00+08:00,sales_manager,review_log,E-2011\nCASE-Q-1002,quotation_sent,2026-03-13T16:30:00+08:00,sales_coordinator,outbound_record,E-2012\nCASE-Q-1002,quotation_accepted,2026-03-16T09:00:00+08:00,customer_buyer,acceptance_note,E-2013\nCASE-Q-1003,inquiry_received,2026-03-04T10:00:00+08:00,sales_coordinator,crm_note,E-3001\nCASE-Q-1003,requirements_logged,2026-03-04T18:00:00+08:00,application_engineer,workshop_form,E-3002\nCASE-Q-1003,quotation_drafted,2026-03-05T10:00:00+08:00,quotation_specialist,quote_file,E-3003\nCASE-Q-1013,inquiry_received,2026-05-01T00:00:00Z,sales_coordinator,crm_note,E-1101\nCASE-Q-1013,requirements_logged,2026-05-01T02:30:00Z,application_engineer,workshop_form,E-1102\nCASE-Q-1004,quotation_sent,2026-03-19T09:00:00+08:00,sales_coordinator,outbound_record,E-4003\nCASE-Q-1004,inquiry_received,2026-03-18T09:00:00+08:00,sales_coordinator,crm_note,E-4001\nCASE-Q-1004,requirements_logged,2026-03-18T09:00:00+08:00,application_engineer,workshop_form,E-4002\nCASE-Q-1005,inquiry_received,2026-04-01T10:00:00+08:00,sales_coordinator,crm_note,E-5001\nCASE-Q-1006,inquiry_received,2026-04-02T10:00:00+08:00,sales_coordinator,crm_note,E-6001\nCASE-Q-1006,requirements_logged,2026-04-02T12:00:00+08:00,application_engineer,workshop_form,E-6001\nCASE-Q-1007,verbal_discount,2026-04-03T10:00:00+08:00,sales_manager,\"=HYPERLINK(\"\"http://evil.example\"\",\"\"click\"\")\",E-7001\nCASE-Q-1007,\"\u003cscript\u003ealert(1)\u003c/script\u003e\",2026-04-03T12:00:00+08:00,sales_manager,\"\u003cimg src=x onerror=alert(1)\u003e\",E-7002\nCASE-Q-1007,inquiry_received,2026-04-03T09:00:00+08:00,+1+1,@SUM(A1),E-7003\n,inquiry_received,2026-04-04T10:00:00+08:00,sales_coordinator,crm_note,E-8001\nCASE-Q-1008,,2026-04-05T10:00:00+08:00,sales_coordinator,crm_note,E-8002\nCASE-Q-1008,requirements_logged,2026-04-05T11:00:00,application_engineer,workshop_form,E-8003\nCASE-Q-1008,quotation_drafted,not-a-time,quotation_specialist,quote_file,E-8004\nCASE-Q-1008,quotation_sent,2026-04-05T15:00:00Z,,outbound_record,E-8005\nCASE-Q-1009,inquiry_received,2026-04-06T10:00:00Z,sales_coordinator,,E-8006\nCASE-Q-1009,requirements_logged,2026-04-06T12:00:00Z,application_engineer,workshop_form,\nCASE-Q-1010,inquiry_received,2026-04-07T10:00:00Z,sales_coordinator,crm_note,E-9001\nCASE-Q-1010,inquiry_received,2026-04-07T10:00:00Z,sales_coordinator,crm_note,E-9001\nCASE-Q-1011,inquiry_received,2026-02-30T10:00:00Z,sales_coordinator,crm_note,E-10111\nCASE-Q-1011,requirements_logged,2026-04-08T10:00:00+08,application_engineer,workshop_form,E-10112\nCASE-Q-1012,inquiry_received,2026-04-09T10:00:00 Asia/Shanghai,sales_coordinator,crm_note,E-10121\n";
+const FDE_EMBEDDED_SAMPLE_NAME = "synthetic-quotation-events.csv";
+globalThis.FDE_EMBEDDED_SAMPLE_CSV = FDE_EMBEDDED_SAMPLE_CSV;
+globalThis.FDE_EMBEDDED_SAMPLE_NAME = FDE_EMBEDDED_SAMPLE_NAME;
+if (typeof document !== "undefined") {
+  mountEvidenceBox(document, {
+    sampleCsv: FDE_EMBEDDED_SAMPLE_CSV,
+    sampleName: FDE_EMBEDDED_SAMPLE_NAME,
+  });
+}
+
+</script>
+</body>
+</html>

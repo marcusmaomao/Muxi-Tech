@@ -1,0 +1,148 @@
+TAP version 13
+# Subtest: civil day count for the unix epoch is zero
+ok 1 - civil day count for the unix epoch is zero
+  ---
+  duration_ms: 0.673894
+  type: 'test'
+  ...
+# Subtest: parser agrees with an independent python clock
+ok 2 - parser agrees with an independent python clock
+  ---
+  duration_ms: 12.458296
+  type: 'test'
+  ...
+# Subtest: invalid clocks and timezones are distinguished
+ok 3 - invalid clocks and timezones are distinguished
+  ---
+  duration_ms: 0.219757
+  type: 'test'
+  ...
+# Subtest: positive sample durations are the hand-calculated minute counts
+ok 4 - positive sample durations are the hand-calculated minute counts
+  ---
+  duration_ms: 8.829315
+  type: 'test'
+  ...
+# Subtest: positive sample aggregates use explicit denominators and medians
+ok 5 - positive sample aggregates use explicit denominators and medians
+  ---
+  duration_ms: 0.886514
+  type: 'test'
+  ...
+# Subtest: quoted commas and escaped quotes stay inside one field
+ok 6 - quoted commas and escaped quotes stay inside one field
+  ---
+  duration_ms: 3.239267
+  type: 'test'
+  ...
+# Subtest: multiline quoted CSV and column mismatches are structural
+ok 7 - multiline quoted CSV and column mismatches are structural
+  ---
+  duration_ms: 0.418174
+  type: 'test'
+  ...
+# Subtest: oversized input is rejected before a broken payload can be parsed
+ok 8 - oversized input is rejected before a broken payload can be parsed
+  ---
+  duration_ms: 1.500315
+  type: 'test'
+  ...
+# Subtest: row count and field length reject the whole file
+ok 9 - row count and field length reject the whole file
+  ---
+  duration_ms: 0.820931
+  type: 'test'
+  ...
+# Subtest: synthetic file keeps positive paths and flags bad rows instead of repairing them
+ok 10 - synthetic file keeps positive paths and flags bad rows instead of repairing them
+  ---
+  duration_ms: 2.156473
+  type: 'test'
+  ...
+# Subtest: the same text analyzes identically twice
+ok 11 - the same text analyzes identically twice
+  ---
+  duration_ms: 1.728751
+  type: 'test'
+  ...
+# Subtest: duration formatter names units and does not call a day a business day
+ok 12 - duration formatter names units and does not call a day a business day
+  ---
+  duration_ms: 0.11928
+  type: 'test'
+  ...
+# Subtest: display filter is a literal substring and does not change the caller
+ok 13 - display filter is a literal substring and does not change the caller
+  ---
+  duration_ms: 1.676795
+  type: 'test'
+  ...
+# Subtest: report clock is separate from durations
+ok 14 - report clock is separate from durations
+  ---
+  duration_ms: 0.702595
+  type: 'test'
+  ...
+# Subtest: host timezone does not change positive-sample instants
+ok 15 - host timezone does not change positive-sample instants
+  ---
+  duration_ms: 101.024026
+  type: 'test'
+  ...
+# Subtest: committed HTML matches the build and stays self-contained
+ok 16 - committed HTML matches the build and stays self-contained
+  ---
+  duration_ms: 3.501036
+  type: 'test'
+  ...
+# Subtest: the HTML script is the same engine and does not analyze on load
+ok 17 - the HTML script is the same engine and does not analyze on load
+  ---
+  duration_ms: 15.301177
+  type: 'test'
+  ...
+# Subtest: source files do not call the network or interpolate markup
+ok 18 - source files do not call the network or interpolate markup
+  ---
+  duration_ms: 0.885224
+  type: 'test'
+  ...
+# Subtest: spreadsheet formula prefixes are neutralized on export only
+ok 19 - spreadsheet formula prefixes are neutralized on export only
+  ---
+  duration_ms: 9.985203
+  type: 'test'
+  ...
+# Subtest: JSON report escapes markup and keeps the original text after parse
+ok 20 - JSON report escapes markup and keeps the original text after parse
+  ---
+  duration_ms: 3.167646
+  type: 'test'
+  ...
+# Subtest: a fake hash is not written when subtle is missing or throws
+ok 21 - a fake hash is not written when subtle is missing or throws
+  ---
+  duration_ms: 6.718958
+  type: 'test'
+  ...
+# Subtest: UTF-8 BOM is recorded and does not change the positive analysis
+ok 22 - UTF-8 BOM is recorded and does not change the positive analysis
+  ---
+  duration_ms: 1.75476
+  type: 'test'
+  ...
+# Subtest: statements do not claim a measured benefit
+ok 23 - statements do not claim a measured benefit
+  ---
+  duration_ms: 0.125475
+  type: 'test'
+  ...
+1..23
+# tests 23
+# suites 0
+# pass 23
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 184.948012

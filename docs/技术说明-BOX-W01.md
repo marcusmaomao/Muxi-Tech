@@ -1,0 +1,154 @@
+# 技术说明 · BOX-W01
+
+算法版本：`box-w01.1.0`。实现文件：`src/engine.js`。页面只是把同一份规则画出来。
+
+这一页回答的是「这份表里写下了什么，以及哪些间隔能由时间戳支持」。它不回答「应该怪谁」或「能省多少钱」。
+
+## 输入
+
+必填列，顺序可以不同，不能多也不能少：
+
+`case_id, activity, timestamp, role, source, evidence_id`
+
+解析按 RFC 4180 的逗号、引号和双写引号处理，也接受引号内的换行。表头或数据行列数不是 6，就整份拒绝，不错位拼接。字段先去掉首尾空白。空白等于缺失。
+
+上限：
+
+- 文件 262144 字节。调用方如果先给出更大的 `byteLength`，在解析之前拒绝。超限文件的内容可以完全不读。
+- 数据行 500。超过则整份拒绝，不截断后继续算。
+- 每个字段 500 个 Unicode 码位。错误里只保留前 60 个码位，不把超长原文留在结果里。
+
+UTF-8 非法序列由 `decodeUtf8` 拒绝。BOM（EF BB BF）被记下来并从正文去掉，不当成表头的一部分。
+
+## 时间
+
+只接受下面这种时间戳：
+
+`YYYY-MM-DDTHH:MM:SS[.sss]Z` 或 `YYYY-MM-DDTHH:MM:SS[.sss]±HH:MM`
+
+日期必须是真实公历日期，含闰日。时、分、秒和偏移都要落在范围内。没有 `T`、没有显式偏移、只有 `+08`、或写成 `Asia/Shanghai` 这类名字，记为 `invalid_timezone`。像 `not-a-time` 或 2 月 30 日，记为 `invalid_timestamp`。空时间记为 `missing_timestamp`。
+
+换算用公历转 Unix 天数（Hinnant 的天数公式），再减去显式偏移，得到绝对毫秒。解析不用本机时区。测试在 `UTC`、`Pacific/Kiritimati` 和 `America/New_York` 下比对同一份样本，并另用 Python `datetime` 核对若干时刻。
+
+显示单位：1 天 = 86400000 毫秒，是绝对时刻差，不是工作日。原始时间字符串保持原样，旁边另给 UTC。
+
+## 哪些行进入间隔
+
+一行在同时满足这些条件时才进入路径：
+
+- 有个案编号、活动、证据编号
+- 证据编号在全文件中只出现一次
+- 不是整行重复（六个字段都相同的每一份都排除）
+- 时间戳通过上面的校验
+
+缺角色或来源会标 `missing_provenance`，但行仍可进入路径。词表外活动也进入路径，原文不改写，只是不参与「已知活动」汇总。
+
+已知活动只有这 12 个，中文是界面对照，不是原始字段：
+
+| 代码 | 对照 |
+| --- | --- |
+| inquiry_received | 询价已记录 |
+| requirements_logged | 需求已登记 |
+| technical_clarification | 技术澄清 |
+| configuration_drafted | 配置草拟 |
+| cost_estimate_prepared | 成本估算 |
+| quotation_drafted | 报价草拟 |
+| quotation_reviewed | 报价复核 |
+| quotation_sent | 报价已发出 |
+| revision_requested | 收到修订请求 |
+| quotation_revised | 报价已修订 |
+| quotation_accepted | 报价已接受 |
+| quotation_declined | 报价已拒绝 |
+
+「词表内完整」只表示：纳入路径的记录里既有 `inquiry_received`，又有 `quotation_accepted` 或 `quotation_declined`。这是本原型写死的定义，不是从数据里学出来的流程。发出报价不算完整。
+
+## 顺序和间隔
+
+同一个案里，纳入的记录按绝对时刻排序，时刻相同再按文件中的行号稳定排列。文件顺序和时间顺序不同时，标 `file_order_differs_from_time`，仍以时刻为准，不把文件顺序当成时间。
+
+同一时刻有多条记录时，标 `simultaneous_timestamp`。这种时刻层不和其他层组成「从某一条到某一条」的等待。时钟差可以显示为跨度，但 `used_as_wait` 为 false，不进入中位数。
+
+只有前后两个时刻层都恰好一条记录时，才产生有序步骤。持续时间是后一个绝对时刻减去前一个，单位毫秒。已知活动到已知活动的步骤进入汇总。碰到词表外活动的步骤留在个案上，标成未知步骤，不进入瓶颈。
+
+`observed_span_ms` 是纳入记录里最早和最晚时刻的差，与排序无关。只有在没有未知步骤、没有被停用的步骤、而且已知步骤之和等于这个跨度时，`span_equals_known_step_sum` 才为 true。
+
+## 中位数和分母
+
+一组毫秒值先升序。奇数个取中间一个。偶数个取中间两个的算术平均。样本里的平均都能被 2 整除，所以中位数仍是整数毫秒。
+
+分母有两个，报告和界面都写出来：
+
+- `denominator_known_step_cases`：至少有一条已知步骤的个案数
+- `denominator_all_cases`：出现过的非空个案编号数
+
+每个活动对另外有自己的 `case_count`（有这个活动对的个案数）和 `step_count`（步骤条数）。一个个案可以贡献多步，所以步骤数可以大于个案数。
+
+排序：中位数降序，其次最大间隔，其次步骤数，其次活动名。`primary` 是这个排序的第一名。`repeated_case_median` 是其中 `case_count >= 2` 的第一名。没有这样的间隔时就是 null，界面写「没有编造瓶颈」。文案固定为：中位数最长只描述已记录且可排序的已知活动间隔，不是原因归属。
+
+## 正向样本的手算结果
+
+`samples/positive-exact.csv` 有 26 行、4 个个案。下面的分钟都是绝对时刻差。
+
+CASE-Q-1001：150、1350、1740、1110、390、1140、260。和与跨度都是 6140 分钟，即 4 天 6 小时 20 分。没有接受或拒绝，词表内不完整。
+
+CASE-Q-1002：40、320、1140、240、270、990、75、1725、1140、240、90、3870。和与跨度都是 10140 分钟，即 7 天 1 小时。最后一步是 E-2012 → E-2013，报价发出到报价接受。这是四条里唯一的词表内完整个案。
+
+CASE-Q-1003：询价到需求 480 分钟，需求到报价草拟 960 分钟。跨度 1 天。路径里没有技术澄清、配置、复核或发出，这些活动不会被补进去。
+
+CASE-Q-1013：`Z` 时间，150 分钟，即 2 小时 30 分。
+
+已知步骤一共 22 条。最长中位数是 `quotation_sent → quotation_accepted`，3870 分钟，1 个个案 / 4 个有已知步骤的个案。至少出现在 2 个个案中的最长中位数是 `technical_clarification → configuration_drafted`，1440 分钟，个案 CASE-Q-1001 与 CASE-Q-1002。
+
+`inquiry_received → requirements_logged` 的四次间隔是 150、40、480、150 分钟，中位数 150。`requirements_logged → technical_clarification` 是 1350 与 320，中位数 835。`quotation_reviewed → quotation_sent` 是 260、75、90，中位数 90；CASE-Q-1002 贡献了后两步。
+
+问题行在合成样本里，不改变上面四条个案的已知步骤。同时刻、重复证据、缺编号、坏时间和词表外活动都被标出，而不是被修成一条完整路径。`verbal_discount` 和 `<script>alert(1)</script>` 不进入活动对汇总。
+
+## 观察到，以及没有推断
+
+报告里的 `statements` 是固定句子。界面直接渲染这些句子，不另写一套结论。
+
+观察到的是原文、通过校验的时刻差，以及两端证据编号。
+
+没有做的是：补活动、把等待算到某个角色或部门头上、从一份文件判断整条工作流已经清楚、计算节省或投资回报、把提案动画当成观测改善。
+
+提案动画 `proposal-parallel-clarification` 固定四拍，其中一拍把技术澄清和配置草拟画成并列，最后一拍把后续活动画紧。它的 `measured_improvement` 是 false。报告不给这张图配分钟数。
+
+## 导出和公式
+
+JSON 用 `JSON.stringify` 后再把 `<`、`>`、`&` 换成 `\u003c`、`\u003e`、`\u0026`。解析回去仍是原文，所以脚本模样的活动不会在 JSON 文本里变成标签。
+
+CSV 每个字段都加引号。若去掉前导空白后以 `=`、`+`、`-`、`@`、制表符或回车开头，先加一个单引号。这只发生在导出，不改分析用的原文。
+
+`exported_at_iso` 放在 `non_deterministic` 里。它不参与间隔。测试构造报告时不传时钟，该字段为 null。
+
+SHA-256 只调用 `crypto.subtle.digest`。成功时 `input_sha256` 是 64 位十六进制；失败或没有 API 时，这个字段就是字符串 `unavailable`，并在 `input_sha256_reason` 里写原因。没有第二套哈希去填这个字段。
+
+本次云端 Chrome 157 在 `file://` 且网络模拟为离线时，`crypto.subtle` 实际上可用。浏览器测试核对了报告哈希与 Node `crypto` 对同一文件字节的 SHA-256。这不能推广成「所有浏览器的 file:// 都有 WebCrypto」。单元测试会暂时拿掉 `crypto.subtle`，确认那时不会写出哈希。
+
+## 页面边界
+
+`src/ui.js` 只用 `textContent`、`createElement` 和属性设置文本。导入的字符串不会被当成 HTML。浏览器测试确认：脚本模样的活动是表格里的文本节点，`document.images` 为 0，脚本标签仍只有页面自己那一个，没有对话框。
+
+文件选择只记下 `File` 对象和大小。按下确认并导入之后才 `FileReader.readAsArrayBuffer`。超过字节上限时不创建读取。内嵌样本不经过 `FileReader`。
+
+清除会增加一次作废记号，丢掉分析、字节、对象 URL 和勾选。不调用浏览器存储。测试比对了导入前后的 storage 键。
+
+内容安全策略是 `default-src 'none'`，并单独禁止连接、字体、图片、worker。内联脚本和内联样式是自包含页面所必需的。本次测试里，本机 blob 下载仍然成功，下载目录出现 JSON 和 CSV。这是 Chrome 157 的观察，不是对所有浏览器的保证。
+
+构建脚本把样本嵌进脚本时会转义 `<`，避免样本里的 `</script>` 提前结束脚本标签。
+
+页面加载时把样本放在 `globalThis.FDE_EMBEDDED_SAMPLE_CSV`，但不会分析它。这是页面自带的合成文本，不是使用者导入的数据。清除不改写 HTML。
+
+网络：源码和生成页面不包含 `fetch(`、XHR、WebSocket、service worker、远程 URL。唯一允许出现的 `http://` 文本是样本里的 `http://evil.example`，它被当作普通字符串。本次浏览器测试在离线模拟下只看到对 `file://` 文档本身的一次请求。
+
+## 为什么没有引入现成库
+
+CSV、日期和界面都写在这个仓库里，运行时依赖是零。没有使用 Papa Parse、D3、React 或其他组件库。原因是最终页面必须在 `file://`、无网络、无安装的条件下打开，而且后面还要替换部件。接口就在 `analyzeCsvText`、`buildReport` 和 `stringifyReport`。换解析器时应继续通过现有测试向量，而不是在这一步先选定一个重型栈。
+
+## 自测不是验收
+
+`evidence/` 保存的是这次实现时的原始输出。失败时也不会改测试去变绿。复核者应在自己的环境重新执行 README 里的命令。Mac Apple Silicon 和真实隔离部署都还没有做。
+
+## 建议的下一原子任务
+
+BOX-W02：给同一份 CSV 和 `box-w01.1.0` 写一份独立复核清单。复核者只运行测试和 `file://` 脚本，比对 JSON 里的分母、中位数，以及在 WebCrypto 可用时的 `input_sha256`。仍然不接模型、不接客户系统。可选的更小一步是把 CSV 解析收成一个可替换函数，并保留现在这些测试向量，方便别人比较开源解析库。不要在这一步引入界面框架或声称真实客户案例。

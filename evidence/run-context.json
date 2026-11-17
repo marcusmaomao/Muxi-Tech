@@ -1,0 +1,26 @@
+{
+  "slice": "BOX-W01",
+  "algorithm_version": "box-w01.1.0",
+  "bc_id": "bc-a939fa68-42f1-5adb-823e-7d0c2d32f66f",
+  "environment_id": null,
+  "environment_note": "environment-info returned environment null. This run has no linked environment id.",
+  "node": "v22.23.4",
+  "chrome": "Google Chrome 157.0.8103.50",
+  "platform": "linux",
+  "mac_apple_silicon_verified": false,
+  "air_gapped_deployment_verified": false,
+  "cloud_linux_browser_test_is_mac_test": false,
+  "self_test_is_independent_acceptance": false,
+  "node_test_exit": 0,
+  "node_tests_passed": 23,
+  "browser_file_protocol_exit": 0,
+  "browser_network": "Chrome offline emulation. The only recorded request was file:///.../offline-demo.html.",
+  "sha256_on_file_protocol": "crypto.subtle was available in this Chrome. The report hex matched Node SHA-256 of the sample bytes. When subtle is removed, the report field is the string unavailable.",
+  "synthetic_sample_sha256": "501f7266a306aa4e9d9bf4fc09d9489161cd5c0b13c6f11e3432d73db85cf0e9",
+  "commands": [
+    "node scripts/build-html.mjs",
+    "node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js",
+    "node tests/browser-file-protocol.mjs",
+    "node scripts/run-all.mjs"
+  ]
+}

@@ -1,0 +1,48 @@
+case_id,activity,timestamp,role,source,evidence_id
+CASE-Q-1001,inquiry_received,2026-03-02T09:00:00+08:00,sales_coordinator,crm_note,E-1001
+CASE-Q-1001,requirements_logged,2026-03-02T11:30:00+08:00,application_engineer,车间表（合成）,E-1002
+CASE-Q-1001,technical_clarification,2026-03-03T10:00:00+08:00,application_engineer,"email_log, thread-A",E-1003
+CASE-Q-1001,configuration_drafted,2026-03-04T15:00:00+08:00,application_engineer,config_sheet,E-1004
+CASE-Q-1001,cost_estimate_prepared,2026-03-05T09:30:00+08:00,cost_analyst,cost_sheet,E-1005
+CASE-Q-1001,quotation_drafted,2026-03-05T16:00:00+08:00,quotation_specialist,"quote_file, rev 0",E-1006
+CASE-Q-1001,quotation_reviewed,2026-03-06T11:00:00+08:00,sales_manager,review_log,E-1007
+CASE-Q-1001,quotation_sent,2026-03-06T15:20:00+08:00,sales_coordinator,outbound_record,E-1008
+CASE-Q-1002,inquiry_received,2026-03-09T08:00:00+08:00,sales_coordinator,crm_note,E-2001
+CASE-Q-1002,requirements_logged,2026-03-09T08:40:00+08:00,application_engineer,workshop_form,E-2002
+CASE-Q-1002,technical_clarification,2026-03-09T14:00:00+08:00,application_engineer,email_log,E-2003
+CASE-Q-1002,configuration_drafted,2026-03-10T09:00:00+08:00,application_engineer,config_sheet,E-2004
+CASE-Q-1002,cost_estimate_prepared,2026-03-10T13:00:00+08:00,cost_analyst,cost_sheet,E-2005
+CASE-Q-1002,quotation_drafted,2026-03-10T17:30:00+08:00,quotation_specialist,quote_file,E-2006
+CASE-Q-1002,quotation_reviewed,2026-03-11T10:00:00+08:00,sales_manager,review_log,E-2007
+CASE-Q-1002,quotation_sent,2026-03-11T11:15:00+08:00,sales_coordinator,outbound_record,E-2008
+CASE-Q-1002,revision_requested,2026-03-12T16:00:00+08:00,customer_buyer,portal_message,E-2009
+CASE-Q-1002,quotation_revised,2026-03-13T11:00:00+08:00,quotation_specialist,quote_file,E-2010
+CASE-Q-1002,quotation_reviewed,2026-03-13T15:00:00+08:00,sales_manager,review_log,E-2011
+CASE-Q-1002,quotation_sent,2026-03-13T16:30:00+08:00,sales_coordinator,outbound_record,E-2012
+CASE-Q-1002,quotation_accepted,2026-03-16T09:00:00+08:00,customer_buyer,acceptance_note,E-2013
+CASE-Q-1003,inquiry_received,2026-03-04T10:00:00+08:00,sales_coordinator,crm_note,E-3001
+CASE-Q-1003,requirements_logged,2026-03-04T18:00:00+08:00,application_engineer,workshop_form,E-3002
+CASE-Q-1003,quotation_drafted,2026-03-05T10:00:00+08:00,quotation_specialist,quote_file,E-3003
+CASE-Q-1013,inquiry_received,2026-05-01T00:00:00Z,sales_coordinator,crm_note,E-1101
+CASE-Q-1013,requirements_logged,2026-05-01T02:30:00Z,application_engineer,workshop_form,E-1102
+CASE-Q-1004,quotation_sent,2026-03-19T09:00:00+08:00,sales_coordinator,outbound_record,E-4003
+CASE-Q-1004,inquiry_received,2026-03-18T09:00:00+08:00,sales_coordinator,crm_note,E-4001
+CASE-Q-1004,requirements_logged,2026-03-18T09:00:00+08:00,application_engineer,workshop_form,E-4002
+CASE-Q-1005,inquiry_received,2026-04-01T10:00:00+08:00,sales_coordinator,crm_note,E-5001
+CASE-Q-1006,inquiry_received,2026-04-02T10:00:00+08:00,sales_coordinator,crm_note,E-6001
+CASE-Q-1006,requirements_logged,2026-04-02T12:00:00+08:00,application_engineer,workshop_form,E-6001
+CASE-Q-1007,verbal_discount,2026-04-03T10:00:00+08:00,sales_manager,"=HYPERLINK(""http://evil.example"",""click"")",E-7001
+CASE-Q-1007,"<script>alert(1)</script>",2026-04-03T12:00:00+08:00,sales_manager,"<img src=x onerror=alert(1)>",E-7002
+CASE-Q-1007,inquiry_received,2026-04-03T09:00:00+08:00,+1+1,@SUM(A1),E-7003
+,inquiry_received,2026-04-04T10:00:00+08:00,sales_coordinator,crm_note,E-8001
+CASE-Q-1008,,2026-04-05T10:00:00+08:00,sales_coordinator,crm_note,E-8002
+CASE-Q-1008,requirements_logged,2026-04-05T11:00:00,application_engineer,workshop_form,E-8003
+CASE-Q-1008,quotation_drafted,not-a-time,quotation_specialist,quote_file,E-8004
+CASE-Q-1008,quotation_sent,2026-04-05T15:00:00Z,,outbound_record,E-8005
+CASE-Q-1009,inquiry_received,2026-04-06T10:00:00Z,sales_coordinator,,E-8006
+CASE-Q-1009,requirements_logged,2026-04-06T12:00:00Z,application_engineer,workshop_form,
+CASE-Q-1010,inquiry_received,2026-04-07T10:00:00Z,sales_coordinator,crm_note,E-9001
+CASE-Q-1010,inquiry_received,2026-04-07T10:00:00Z,sales_coordinator,crm_note,E-9001
+CASE-Q-1011,inquiry_received,2026-02-30T10:00:00Z,sales_coordinator,crm_note,E-10111
+CASE-Q-1011,requirements_logged,2026-04-08T10:00:00+08,application_engineer,workshop_form,E-10112
+CASE-Q-1012,inquiry_received,2026-04-09T10:00:00 Asia/Shanghai,sales_coordinator,crm_note,E-10121
