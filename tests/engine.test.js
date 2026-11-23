@@ -14,12 +14,20 @@ import {
   parseCsv,
   parseTimestamp,
   rowMatchesFilter,
+  serializeEventsCsv,
 } from "../src/engine.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIN = 60000;
 const positive = fs.readFileSync(path.join(root, "samples/positive-exact.csv"), "utf8");
 const synthetic = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
+const canonicalEvidenceCsv = [
+  "case_id,activity,timestamp,role,source,evidence",
+  "CASE-ALIAS-1,inquiry_received,2026-01-01T00:00:00Z,sales,email,E-1",
+  "CASE-ALIAS-1,requirements_logged,2026-01-01T01:00:00Z,sales,email,E-2",
+  "",
+].join("\n");
+const legacyEvidenceCsv = canonicalEvidenceCsv.replace(",evidence\n", ",evidence_id\n");
 
 function pair(analysis, from, to) {
   const found = analysis.aggregates.find((item) => item.from_activity === from && item.to_activity === to);
@@ -73,10 +81,98 @@ test("invalid clocks and timezones are distinguished", () => {
   assert.equal(parseTimestamp("2024-02-29T00:00:00Z").ok, true);
 });
 
+test("canonical evidence input normalizes to the legacy internal field", () => {
+  const analysis = analyzeCsvText(canonicalEvidenceCsv);
+  assert.equal(analysis.ok, true);
+  assert.equal(analysis.algorithm_version, "box-w01.1.1");
+  assert.equal(analysis.rows[0].raw.evidence_id, "E-1");
+  assert.equal(Object.hasOwn(analysis.rows[0].raw, "evidence"), false);
+});
+
+test("canonical and legacy evidence inputs produce equivalent analysis", () => {
+  const canonical = analyzeCsvText(canonicalEvidenceCsv);
+  const legacy = analyzeCsvText(legacyEvidenceCsv);
+  assert.equal(legacy.ok, true);
+  assert.deepEqual(canonical.rows.map((row) => row.raw.evidence_id), legacy.rows.map((row) => row.raw.evidence_id));
+  assert.deepEqual(canonical.rows.map((row) => row.flags), legacy.rows.map((row) => row.flags));
+  assert.deepEqual(canonical.cases, legacy.cases);
+  assert.deepEqual(canonical.aggregates, legacy.aggregates);
+});
+
+test("evidence and evidence_id together are rejected as conflicting columns", () => {
+  const analysis = analyzeCsvText([
+    "case_id,activity,timestamp,role,source,evidence,evidence_id",
+    "C,inquiry_received,2026-01-01T00:00:00Z,sales,email,E-1,OLD-1",
+    "",
+  ].join("\n"));
+  assert.equal(analysis.ok, false);
+  assert.equal(analysis.errors[0].code, "conflicting_evidence_columns");
+  assert.equal(analysis.errors[0].message, "表头不能同时包含 evidence 和 evidence_id。");
+  assert.equal(analysis.rows.length, 0);
+});
+
+test("missing both evidence columns reports the canonical column", () => {
+  const analysis = analyzeCsvText([
+    "case_id,activity,timestamp,role,source",
+    "C,inquiry_received,2026-01-01T00:00:00Z,sales,email",
+    "",
+  ].join("\n"));
+  assert.equal(analysis.ok, false);
+  assert.equal(analysis.errors[0].code, "missing_column");
+  assert.equal(analysis.errors[0].column, "evidence");
+  assert.equal(analysis.errors[0].message, "表头缺少必要列。（evidence）");
+  assert.equal(analysis.rows.length, 0);
+});
+
+test("blank canonical evidence keeps the existing exclusion flags", () => {
+  const analysis = analyzeCsvText([
+    "case_id,activity,timestamp,role,source,evidence",
+    "C,inquiry_received,2026-01-01T00:00:00Z,sales,email,",
+    "",
+  ].join("\n"));
+  assert.equal(analysis.ok, true);
+  assert.deepEqual(analysis.rows[0].flags, ["excluded_from_duration", "missing_evidence_id"]);
+  assert.equal(analysis.rows[0].excluded_from_duration, true);
+});
+
+test("evidence alias does not expand timestamp or role behavior", () => {
+  const timeAlias = analyzeCsvText(canonicalEvidenceCsv.replace(",timestamp,", ",time,"));
+  assert.equal(timeAlias.ok, false);
+  assert.equal(timeAlias.errors[0].code, "missing_column");
+  assert.equal(timeAlias.errors[0].column, "timestamp");
+
+  const missingRole = analyzeCsvText([
+    "case_id,activity,timestamp,source,evidence",
+    "C,inquiry_received,2026-01-01T00:00:00Z,email,E-1",
+    "",
+  ].join("\n"));
+  assert.equal(missingRole.ok, false);
+  assert.equal(missingRole.errors[0].code, "missing_column");
+  assert.equal(missingRole.errors[0].column, "role");
+
+  const blankRole = analyzeCsvText(canonicalEvidenceCsv.replace(",sales,email,E-1", ",,email,E-1"));
+  assert.equal(blankRole.ok, true);
+  assert.deepEqual(blankRole.rows[0].flags, ["missing_provenance", "missing_role"]);
+});
+
+test("reports and sanitized CSV retain evidence_id output fields", () => {
+  const analysis = analyzeCsvText(canonicalEvidenceCsv);
+  const report = buildReport(analysis);
+  assert.equal(report.rows[0].evidence_id, "E-1");
+  assert.equal(report.rows[0].raw.evidence_id, "E-1");
+  assert.equal(Object.hasOwn(report.rows[0].raw, "evidence"), false);
+  assert.equal(report.cases[0].known_steps[0].from_evidence_id, "E-1");
+  assert.equal(report.cases[0].known_steps[0].to_evidence_id, "E-2");
+
+  const csv = serializeEventsCsv(analysis.rows);
+  assert.equal(csv.startsWith('"case_id","activity","timestamp","role","source","evidence_id"'), true);
+  assert.equal(csv.includes('"evidence"'), false);
+});
+
 test("positive sample durations are the hand-calculated minute counts", () => {
   const analysis = analyzeCsvText(positive);
   assert.equal(analysis.ok, true);
-  assert.equal(analysis.algorithm_version, "box-w01.1.0");
+  assert.equal(analysis.algorithm_version, "box-w01.1.1");
   assert.equal(analysis.rows.length, 26);
   assert.equal(analysis.cases.length, 4);
 

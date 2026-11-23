@@ -1,13 +1,13 @@
 /**
  * FDE Evidence Box — BOX-W01 rules engine.
- * Algorithm version box-w01.1.0
+ * Algorithm version box-w01.1.1
  *
  * Durations are differences of absolute instants. Parsing does not use the
  * host timezone. Nothing in this file infers a missing activity, a cause,
  * or a benefit.
  */
 
-export const ALGORITHM_VERSION = "box-w01.1.0";
+export const ALGORITHM_VERSION = "box-w01.1.1";
 
 export const LIMITS = Object.freeze({
   maxFileBytes: 262144,
@@ -43,6 +43,8 @@ const REQUIRED_COLUMNS = Object.freeze([
   "source",
   "evidence_id",
 ]);
+const REQUIRED_INPUT_COLUMNS = Object.freeze(REQUIRED_COLUMNS.slice(0, -1));
+const EVIDENCE_INPUT_COLUMNS = Object.freeze(["evidence", "evidence_id"]);
 
 const EXCLUSION_FLAGS = new Set([
   "missing_case_id",
@@ -95,6 +97,7 @@ export const ERROR_GLOSS = Object.freeze({
   csv_unclosed_quote: "CSV 引号没有闭合。",
   csv_stray_quote: "CSV 字段中有无法解释的引号。",
   csv_bad_column_count: "某一行的列数不是 6。已整份拒绝，没有错位拼接。",
+  conflicting_evidence_columns: "表头不能同时包含 evidence 和 evidence_id。",
   missing_column: "表头缺少必要列。",
   unexpected_column: "表头有本原型不读取的列。",
   duplicate_header: "表头有重复列名。",
@@ -505,12 +508,18 @@ export function analyzeCsvText(text, options = {}) {
 
   const header = parsed.records[0].map((cell) => cell.trim());
   if (new Set(header).size !== header.length) return failure("duplicate_header");
+  const hasCanonicalEvidence = header.includes("evidence");
+  const hasLegacyEvidence = header.includes("evidence_id");
+  if (hasCanonicalEvidence && hasLegacyEvidence) return failure("conflicting_evidence_columns");
   const errors = [];
-  for (const column of REQUIRED_COLUMNS) {
+  for (const column of REQUIRED_INPUT_COLUMNS) {
     if (!header.includes(column)) errors.push({ column, code: "missing_column" });
   }
+  if (!hasCanonicalEvidence && !hasLegacyEvidence) errors.push({ column: "evidence", code: "missing_column" });
   for (const column of header) {
-    if (!REQUIRED_COLUMNS.includes(column)) errors.push({ column, code: "unexpected_column" });
+    if (!REQUIRED_INPUT_COLUMNS.includes(column) && !EVIDENCE_INPUT_COLUMNS.includes(column)) {
+      errors.push({ column, code: "unexpected_column" });
+    }
   }
   if (errors.length) {
     const first = errors[0];
@@ -527,6 +536,7 @@ export function analyzeCsvText(text, options = {}) {
   }
 
   const indexOf = Object.fromEntries(header.map((name, index) => [name, index]));
+  const evidenceInputColumn = hasCanonicalEvidence ? "evidence" : "evidence_id";
   const preliminary = [];
   for (let i = 0; i < dataRecords.length; i += 1) {
     const record = dataRecords[i];
@@ -535,11 +545,12 @@ export function analyzeCsvText(text, options = {}) {
     }
     const raw = {};
     for (const column of REQUIRED_COLUMNS) {
-      raw[column] = record[indexOf[column]].trim();
+      const inputColumn = column === "evidence_id" ? evidenceInputColumn : column;
+      raw[column] = record[indexOf[inputColumn]].trim();
       if ([...raw[column]].length > LIMITS.maxFieldChars) {
         return failure("field_too_long", {
           record_index: i + 1,
-          column,
+          column: inputColumn,
           field_length: [...raw[column]].length,
           limit: LIMITS.maxFieldChars,
           prefix: [...raw[column]].slice(0, 60).join(""),

@@ -61,9 +61,13 @@ test("the HTML script is the same engine and does not analyze on load", () => {
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox, { filename: "offline-demo.html" });
   assert.equal(sandbox.FDE_EMBEDDED_SAMPLE_CSV, sample);
-  assert.equal(sandbox.FDE_EVIDENCE.ALGORITHM_VERSION, "box-w01.1.0");
+  assert.equal(sandbox.FDE_EVIDENCE.ALGORITHM_VERSION, "box-w01.1.1");
   const fromArtifact = sandbox.FDE_EVIDENCE.analyzeCsvText(sandbox.FDE_EMBEDDED_SAMPLE_CSV);
   const fromSource = analyzeCsvText(sample);
+  assert.equal(sample.startsWith("case_id,activity,timestamp,role,source,evidence_id\n"), true);
+  assert.equal(fromArtifact.ok, true);
+  assert.equal(fromArtifact.rows.length, 47);
+  assert.equal(fromArtifact.cases.length, 13);
   assert.deepEqual(JSON.parse(JSON.stringify(fromArtifact)), JSON.parse(JSON.stringify(fromSource)));
   assert.equal(autoplayAllowed(true), false);
   assert.equal(autoplayAllowed(false), true);

@@ -326,7 +326,7 @@ async function main() {
     const reportText = await evaluate(client, "window.__lastBlob ? window.__lastBlob.text() : ''");
     if (!reportText) fail("JSON export produced no blob");
     const report = JSON.parse(reportText);
-    if (report.algorithm_version !== "box-w01.1.0") fail("report version");
+    if (report.algorithm_version !== "box-w01.1.1") fail("report version");
     if (report.model_used !== false) fail("report claims a model");
     if (report.proposal_animation.measured_improvement !== false) fail("report claims measured improvement");
     if (report.bottleneck.primary.median_ms !== 3870 * 60000) fail("report median");
