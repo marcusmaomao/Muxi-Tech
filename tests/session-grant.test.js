@@ -1,0 +1,426 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ui from "../src/ui.js";
+import { analyzeCsvText } from "../src/engine.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const sampleCsv = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
+
+function plain(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+class FakeClassList {
+  constructor(node) {
+    this.node = node;
+    this.names = new Set();
+  }
+
+  add(...names) {
+    names.forEach((name) => this.names.add(name));
+    this.node.attributes.class = [...this.names].join(" ");
+  }
+
+  toggle(name, force) {
+    const enabled = force === undefined ? !this.names.has(name) : Boolean(force);
+    if (enabled) this.names.add(name);
+    else this.names.delete(name);
+    this.node.attributes.class = [...this.names].join(" ");
+    return enabled;
+  }
+
+  contains(name) {
+    return this.names.has(name);
+  }
+}
+
+class FakeNode {
+  constructor(tagName = "#text", ownerDocument = null, text = "") {
+    this.tagName = tagName.startsWith("#") ? tagName : tagName.toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.nodeType = tagName === "#text" ? 3 : 1;
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = {};
+    this.listeners = new Map();
+    this.classList = new FakeClassList(this);
+    this.style = {};
+    this.textContent = text;
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.files = [];
+  }
+
+  get isConnected() {
+    let node = this;
+    while (node) {
+      if (node === this.ownerDocument?.body) return true;
+      node = node.parentNode;
+    }
+    return false;
+  }
+
+  get options() {
+    return this.children.filter((child) => child.tagName === "OPTION");
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      const child = node?.nodeType ? node : this.ownerDocument.createTextNode(String(node));
+      child.parentNode = this;
+      this.children.push(child);
+    }
+  }
+
+  replaceChildren(...nodes) {
+    this.children.forEach((child) => { child.parentNode = null; });
+    this.children = [];
+    this.textContent = "";
+    this.append(...nodes);
+  }
+
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes[name] = text;
+    if (name === "id") this.id = text;
+    else if (name === "class") {
+      this.classList.names = new Set(text.split(/\s+/).filter(Boolean));
+    } else if (name === "value") this.value = text;
+    else if (name === "disabled") this.disabled = true;
+    else if (name === "checked") this.checked = true;
+  }
+
+  addEventListener(type, listener) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(listener);
+  }
+
+  dispatch(type, additions = {}) {
+    const event = { type, target: this, preventDefault() {}, ...additions };
+    for (const listener of this.listeners.get(type) || []) listener(event);
+  }
+
+  querySelector(selector) {
+    const matches = (node) => {
+      if (selector.startsWith("#")) return node.id === selector.slice(1);
+      if (selector.includes(".")) {
+        const [tag, name] = selector.split(".");
+        return node.tagName === tag.toUpperCase() && node.classList.contains(name);
+      }
+      return node.tagName === selector.toUpperCase();
+    };
+    const stack = [...this.children];
+    while (stack.length) {
+      const node = stack.shift();
+      if (matches(node)) return node;
+      stack.unshift(...node.children);
+    }
+    return null;
+  }
+
+  scrollIntoView() {}
+  click() { this.dispatch("click"); }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+    this.parentNode = null;
+  }
+}
+
+class FakeDocument {
+  constructor() {
+    this.defaultView = {
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      setInterval: () => 1,
+      clearInterval() {},
+    };
+    this.body = new FakeNode("body", this);
+    this.body.classList = new FakeClassList(this.body);
+    this.app = this.createElement("div");
+    this.app.setAttribute("id", "app");
+    this.body.append(this.app);
+  }
+
+  createElement(tagName) { return new FakeNode(tagName, this); }
+  createTextNode(text) { return new FakeNode("#text", this, text); }
+  getElementById(id) {
+    if (id === "app") return this.app;
+    return this.body.querySelector(`#${id}`);
+  }
+}
+
+class ControlledFileReader {
+  static instances = [];
+  static reads = 0;
+
+  constructor() {
+    this.listeners = new Map();
+    this.result = null;
+    this.error = null;
+    this.aborted = false;
+    ControlledFileReader.instances.push(this);
+  }
+
+  addEventListener(type, listener) { this.listeners.set(type, listener); }
+  readAsArrayBuffer(file) {
+    ControlledFileReader.reads += 1;
+    this.file = file;
+  }
+  abort() { this.aborted = true; }
+  succeed(text = this.file.text) {
+    this.result = new TextEncoder().encode(text).buffer;
+    this.listeners.get("load")?.();
+  }
+  fail(message = "旧读取失败") {
+    this.error = new Error(message);
+    this.listeners.get("error")?.();
+  }
+}
+
+function get(doc, id) {
+  const node = doc.getElementById(id);
+  assert.ok(node, `missing #${id}`);
+  return node;
+}
+
+function selectFile(doc, file) {
+  const input = get(doc, "file-input");
+  input.files = file ? [file] : [];
+  input.dispatch("change");
+}
+
+function confirmAndImport(doc) {
+  const rights = get(doc, "confirm-rights");
+  rights.checked = true;
+  rights.dispatch("change");
+  get(doc, "import-button").dispatch("click");
+}
+
+function enableGrant(doc, names) {
+  get(doc, "session-grant-names").value = names;
+  get(doc, "enable-session-grant").dispatch("click");
+}
+
+async function settle() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+async function waitFor(condition, description, timeoutMs = 1000) {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error(`timeout waiting for ${description}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function mount() {
+  const doc = new FakeDocument();
+  const original = globalThis.FileReader;
+  ControlledFileReader.instances = [];
+  ControlledFileReader.reads = 0;
+  globalThis.FileReader = ControlledFileReader;
+  const control = ui.mountEvidenceBox(doc, {
+    sampleCsv,
+    sampleName: "synthetic-quotation-events.csv",
+    now: (() => {
+      let tick = 0;
+      return () => `2026-11-24T00:00:0${++tick}.000Z`;
+    })(),
+  });
+  return {
+    doc,
+    control,
+    restore() {
+      if (original === undefined) delete globalThis.FileReader;
+      else globalThis.FileReader = original;
+    },
+  };
+}
+
+test("session grant parser and state machine enforce exact errors and monotonic ids", () => {
+  assert.equal(typeof ui.createSessionGrantGate, "function");
+  let tick = 0;
+  const gate = ui.createSessionGrantGate({ now: () => `time-${++tick}` });
+
+  assert.deepEqual(plain(gate.checkName("events.csv")), {
+    ok: false,
+    error: { code: "missing_session_grant", message: "没有有效的会话文件范围许可，不能读取文件。" },
+  });
+  assert.deepEqual(plain(gate.enable("  \n\t")), {
+    ok: false,
+    error: { code: "empty_grant_list", message: "允许名单为空，不能启用。" },
+  });
+
+  const first = gate.enable(" events.csv \nevents.csv\nFolder/events.csv\nFolder\\events.csv\nExact.CSV");
+  assert.equal(first.ok, true);
+  assert.deepEqual(first.grant, {
+    grant_id: "session-1",
+    allowed_names: ["events.csv", "Folder/events.csv", "Folder\\events.csv", "Exact.CSV"],
+    status: "active",
+    issued_at: "time-1",
+    revoked_at: null,
+  });
+  assert.equal(gate.checkName("events.csv").ok, true);
+  assert.equal(gate.checkName("Exact.CSV").ok, true);
+  assert.equal(gate.checkName("exact.csv").error.code, "file_not_on_grant_list");
+  assert.equal(gate.checkName("Folder/events.csv").error.code, "file_not_on_grant_list");
+  assert.equal(gate.checkName("Folder\\events.csv").error.code, "file_not_on_grant_list");
+
+  const beforeUpdate = gate.snapshot();
+  const update = gate.updateAllowedNames("other.csv");
+  assert.equal(update.ok, false);
+  assert.equal(update.error.code, "active_grant_locked");
+  assert.deepEqual(gate.snapshot(), beforeUpdate);
+
+  const revoked = gate.revoke();
+  assert.equal(revoked.grant.status, "revoked");
+  assert.equal(revoked.grant.revoked_at, "time-2");
+  assert.deepEqual(plain(gate.checkName("events.csv")), {
+    ok: false,
+    error: { code: "session_grant_revoked", message: "会话文件范围许可已撤销，不能再读取。" },
+  });
+  assert.equal(gate.enable("events.csv").error.code, "session_grant_revoked");
+  assert.equal(gate.snapshot().grant_id, "session-1");
+
+  gate.clear();
+  const second = gate.enable("events.csv");
+  assert.equal(second.grant.grant_id, "session-2");
+});
+
+test("UI rejects missing, off-list, and revoked grants before any file body read", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const file = { name: "events.csv", size: 20, text: "bad" };
+
+  selectFile(doc, file);
+  confirmAndImport(doc);
+  await settle();
+  assert.equal(ControlledFileReader.reads, 0);
+  assert.equal(get(doc, "error-box").textContent, "没有有效的会话文件范围许可，不能读取文件。");
+
+  enableGrant(doc, "other.csv");
+  confirmAndImport(doc);
+  await settle();
+  assert.equal(ControlledFileReader.reads, 0);
+  assert.equal(get(doc, "error-box").textContent, "所选文件不在当前会话允许名单中。");
+
+  get(doc, "revoke-session-grant").dispatch("click");
+  assert.equal(control.getState().has_pending, false);
+  selectFile(doc, file);
+  confirmAndImport(doc);
+  await settle();
+  assert.equal(ControlledFileReader.reads, 0);
+  assert.equal(get(doc, "error-box").textContent, "会话文件范围许可已撤销，不能再读取。");
+  assert.equal(control.getState().content_read_count, 0);
+});
+
+test("UI locks active names and gates both local files and the embedded sample", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const names = get(doc, "session-grant-names");
+
+  enableGrant(doc, "events.csv");
+  assert.equal(names.disabled, true);
+  names.value = "other.csv";
+  get(doc, "enable-session-grant").dispatch("click");
+  assert.deepEqual(control.getState().grant.allowed_names, ["events.csv"]);
+
+  const csv = "case_id,activity,timestamp,role,source,evidence_id\nC,inquiry_received,2026-01-01T00:00:00Z,r,s,E\n";
+  selectFile(doc, { name: "events.csv", size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  assert.equal(ControlledFileReader.reads, 1);
+  ControlledFileReader.instances[0].succeed();
+  await waitFor(() => control.getState().has_analysis, "local analysis");
+  assert.equal(control.getState().has_analysis, true, JSON.stringify({
+    state: control.getState(),
+    error: get(doc, "error-box").textContent,
+    status: get(doc, "status-line").textContent,
+  }));
+  assert.deepEqual(plain(control.getState().analysis), plain(analyzeCsvText(csv)));
+  assert.equal(get(doc, "export-json").disabled, false);
+
+  get(doc, "clear-session").dispatch("click");
+  enableGrant(doc, "events.csv");
+  assert.equal(control.getState().grant.grant_id, "session-2");
+  get(doc, "arm-sample").dispatch("click");
+  confirmAndImport(doc);
+  await settle();
+  assert.equal(get(doc, "error-box").textContent, "所选文件不在当前会话允许名单中。");
+  assert.equal(control.getState().content_read_count, 1);
+
+  get(doc, "clear-session").dispatch("click");
+  enableGrant(doc, "synthetic-quotation-events.csv");
+  get(doc, "arm-sample").dispatch("click");
+  confirmAndImport(doc);
+  await waitFor(() => control.getState().has_analysis, "embedded sample analysis");
+  assert.equal(control.getState().has_analysis, true);
+  assert.deepEqual(plain(control.getState().analysis), plain(analyzeCsvText(sampleCsv)));
+  assert.equal(control.getState().content_read_count, 2);
+});
+
+test("new import disables old exports and stale success or failure cannot restore results", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  enableGrant(doc, "synthetic-quotation-events.csv\na.csv\nb.csv\nc.csv");
+  get(doc, "arm-sample").dispatch("click");
+  confirmAndImport(doc);
+  await waitFor(() => control.getState().has_analysis, "initial embedded sample analysis");
+  assert.equal(get(doc, "export-json").disabled, false);
+
+  selectFile(doc, { name: "a.csv", size: 10, text: "bad" });
+  confirmAndImport(doc);
+  const staleSuccess = ControlledFileReader.instances.at(-1);
+  assert.equal(get(doc, "export-json").disabled, true);
+  assert.equal(control.getState().has_analysis, false);
+  selectFile(doc, { name: "b.csv", size: 10, text: "bad" });
+  assert.equal(staleSuccess.aborted, true);
+  const statusAfterSelection = get(doc, "status-line").textContent;
+  staleSuccess.succeed();
+  await settle();
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(get(doc, "status-line").textContent, statusAfterSelection);
+
+  confirmAndImport(doc);
+  const staleFailure = ControlledFileReader.instances.at(-1);
+  get(doc, "revoke-session-grant").dispatch("click");
+  assert.equal(staleFailure.aborted, true);
+  assert.equal(control.getState().has_pending, false);
+  assert.equal(get(doc, "confirm-rights").checked, false);
+  assert.equal(get(doc, "import-button").disabled, true);
+  const statusAfterRevoke = get(doc, "status-line").textContent;
+  staleFailure.fail();
+  await settle();
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(get(doc, "error-box").textContent, "");
+  assert.equal(get(doc, "status-line").textContent, statusAfterRevoke);
+  const countAfterRevoke = control.getState().content_read_count;
+  selectFile(doc, { name: "b.csv", size: 10, text: "bad" });
+  confirmAndImport(doc);
+  await settle();
+  assert.equal(control.getState().content_read_count, countAfterRevoke);
+
+  get(doc, "clear-session").dispatch("click");
+  enableGrant(doc, "c.csv");
+  selectFile(doc, { name: "c.csv", size: 10, text: "bad" });
+  confirmAndImport(doc);
+  const staleAfterClear = ControlledFileReader.instances.at(-1);
+  get(doc, "clear-session").dispatch("click");
+  assert.equal(staleAfterClear.aborted, true);
+  const statusAfterClear = get(doc, "status-line").textContent;
+  staleAfterClear.fail();
+  await settle();
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(get(doc, "error-box").textContent, "");
+  assert.equal(get(doc, "status-line").textContent, statusAfterClear);
+  assert.deepEqual(control.getState().derived_references, {
+    observed_nodes: 0,
+    proposal_nodes: 0,
+    has_progress: false,
+  });
+});

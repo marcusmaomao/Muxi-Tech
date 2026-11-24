@@ -123,6 +123,22 @@ test("the built HTML exposes the default-off time-alias control and forwards eac
   assert.match(fileChange, /checkbox\.checked = false;/);
 });
 
+test("the built HTML includes the in-memory session grant gate and explicit revocation", () => {
+  const html = buildHtml();
+  assert.match(html, /本次页面会话的文件范围许可/);
+  assert.match(html, /id: "session-grant-names"/);
+  assert.match(html, /id: "enable-session-grant"/);
+  assert.match(html, /id: "revoke-session-grant"/);
+  assert.match(html, /id: "session-grant-status"/);
+  assert.match(html, /missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。"/);
+  assert.match(html, /empty_grant_list: "允许名单为空，不能启用。"/);
+  assert.match(html, /file_not_on_grant_list: "所选文件不在当前会话允许名单中。"/);
+  assert.match(html, /session_grant_revoked: "会话文件范围许可已撤销，不能再读取。"/);
+  assert.doesNotMatch(html, /已获数据责任人授权/);
+  assert.doesNotMatch(html, /expires_at/);
+  assert.doesNotMatch(html, /document\.cookie/);
+});
+
 test("artifact APIs keep embedded timestamp sample identical with time alias on or off", () => {
   const html = buildHtml();
   const start = html.indexOf("<script>") + "<script>".length;
@@ -139,9 +155,9 @@ test("artifact APIs keep embedded timestamp sample identical with time alias on 
   assert.deepEqual(JSON.parse(JSON.stringify(enabledResult)), JSON.parse(JSON.stringify(defaultResult)));
 });
 
-test("source files do not call the network or interpolate markup", () => {
+test("source files do not call the network, persist session grants, or interpolate markup", () => {
   const files = ["src/engine.js", "src/ui.js", "src/styles.css", "scripts/build-html.mjs"];
-  const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
+  const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
     const text = fs.readFileSync(path.join(root, file), "utf8");
     for (const token of banned) assert.equal(text.includes(token), false, `${file} contains ${token}`);

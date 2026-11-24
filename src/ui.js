@@ -18,6 +18,75 @@ import {
   stringifyReport,
 } from "./engine.js";
 
+export const SESSION_GRANT_ERRORS = Object.freeze({
+  missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
+  empty_grant_list: "允许名单为空，不能启用。",
+  file_not_on_grant_list: "所选文件不在当前会话允许名单中。",
+  session_grant_revoked: "会话文件范围许可已撤销，不能再读取。",
+  active_grant_locked: "已启用的会话文件范围许可名单不可修改。",
+});
+
+function grantError(code) {
+  return { ok: false, error: { code, message: SESSION_GRANT_ERRORS[code] } };
+}
+
+export function parseSessionGrantNames(text) {
+  return [...new Set(String(text || "").split(/\r?\n/).map((name) => name.trim()).filter(Boolean))];
+}
+
+export function createSessionGrantGate(options = {}) {
+  const now = typeof options.now === "function" ? options.now : () => new Date().toISOString();
+  let sequence = 0;
+  let grant = null;
+
+  const copyGrant = () => (grant ? { ...grant, allowed_names: [...grant.allowed_names] } : null);
+  const success = () => ({ ok: true, grant: copyGrant() });
+
+  return Object.freeze({
+    snapshot: copyGrant,
+    enable(text) {
+      if (grant?.status === "active") return grantError("active_grant_locked");
+      if (grant?.status === "revoked") return grantError("session_grant_revoked");
+      const allowedNames = parseSessionGrantNames(text);
+      if (!allowedNames.length) return grantError("empty_grant_list");
+      grant = {
+        grant_id: `session-${++sequence}`,
+        allowed_names: allowedNames,
+        status: "active",
+        issued_at: now(),
+        revoked_at: null,
+      };
+      return success();
+    },
+    updateAllowedNames() {
+      if (grant?.status === "active") return grantError("active_grant_locked");
+      if (grant?.status === "revoked") return grantError("session_grant_revoked");
+      return grantError("missing_session_grant");
+    },
+    checkName(name) {
+      if (!grant) return grantError("missing_session_grant");
+      if (grant.status === "revoked") return grantError("session_grant_revoked");
+      const candidate = String(name || "");
+      const allowed = !candidate.includes("/")
+        && !candidate.includes("\\")
+        && grant.allowed_names.some((entry) => (
+          !entry.includes("/") && !entry.includes("\\") && entry === candidate
+        ));
+      return allowed ? success() : grantError("file_not_on_grant_list");
+    },
+    revoke() {
+      if (!grant) return grantError("missing_session_grant");
+      if (grant.status === "revoked") return grantError("session_grant_revoked");
+      grant = { ...grant, status: "revoked", revoked_at: now() };
+      return success();
+    },
+    clear() {
+      grant = null;
+      return { ok: true, grant: null };
+    },
+  });
+}
+
 export function autoplayAllowed(reducedMotion) {
   return reducedMotion !== true;
 }
@@ -27,8 +96,11 @@ export function mountEvidenceBox(doc, env) {
   if (!app) throw new Error("missing #app");
   const view = doc.defaultView;
   const media = view.matchMedia("(prefers-reduced-motion: reduce)");
+  const grantGate = createSessionGrantGate({ now: env && env.now });
   const state = {
     token: 0,
+    reader: null,
+    contentReadCount: 0,
     pending: null,
     analysis: null,
     meta: null,
@@ -106,6 +178,10 @@ export function mountEvidenceBox(doc, env) {
 
   const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain,.jsonl" });
   const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
+  const grantNames = h("textarea", { id: "session-grant-names", rows: "5", spellcheck: "false", placeholder: "每行一个允许的文件名" });
+  const enableGrant = h("button", { id: "enable-session-grant", type: "button", text: "启用本次会话许可" });
+  const revokeGrant = h("button", { id: "revoke-session-grant", class: "secondary", type: "button", text: "撤销本次会话许可", disabled: "disabled" });
+  const grantStatus = h("p", { id: "session-grant-status", class: "mono", text: "grant_id：—；状态：无许可" });
   const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
   const acceptTimeAlias = h("input", { id: "accept-time-alias", type: "checkbox" });
   const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
@@ -118,6 +194,13 @@ export function mountEvidenceBox(doc, env) {
     h("div", { class: "grid-2" }, [
       h("div", {}, [h("p", { text: "从本机选择。选择本身不会读取内容。" }), fileInput, choice]),
       h("div", {}, [h("p", { text: "或使用随页面内嵌的合成样本。准备之后仍要确认。" }), armSample]),
+    ]),
+    h("div", {}, [
+      h("h3", { text: "本次页面会话的文件范围许可" }),
+      h("p", { text: "按行填写允许的文件名。许可只在本页面内存中；撤销不等于物理清除，已下载文件无法收回。" }),
+      grantNames,
+      h("div", { class: "actions" }, [enableGrant, revokeGrant]),
+      grantStatus,
     ]),
     h("label", { class: "check" }, [acceptTimeAlias, h("span", { text: "将输入列 time 映射为 timestamp（默认关闭）" })]),
     h("label", { class: "check" }, [checkbox, h("span", { text: "我有权在这一次导入中使用所选内容。确认只留在当前页面内存里；清除后，或下一次导入前，都要重新确认。" })]),
@@ -246,7 +329,56 @@ export function mountEvidenceBox(doc, env) {
   function setStatus(text) { status.textContent = text; }
   function syncImportButton() { importButton.disabled = !(checkbox.checked && state.pending); }
 
+  function syncGrantDisplay() {
+    const grant = grantGate.snapshot();
+    const active = grant?.status === "active";
+    grantNames.disabled = active;
+    enableGrant.disabled = active;
+    revokeGrant.disabled = !active;
+    if (!grant) {
+      grantStatus.textContent = "grant_id：—；状态：无许可";
+      return;
+    }
+    const revoked = grant.revoked_at ? `；revoked_at：${grant.revoked_at}` : "";
+    grantStatus.textContent = `grant_id：${grant.grant_id}；状态：${grant.status}；issued_at：${grant.issued_at}${revoked}`;
+  }
+
+  function showGrantFailure(result) {
+    errorBox.textContent = result.error.message;
+    setStatus(result.error.message);
+  }
+
+  function onEnableGrant() {
+    const result = grantGate.enable(grantNames.value);
+    if (!result.ok) showGrantFailure(result);
+    else {
+      errorBox.textContent = "";
+      setStatus(`已启用本次页面会话的文件范围许可（${result.grant.grant_id}）。`);
+    }
+    syncGrantDisplay();
+    return result;
+  }
+
+  function onRevokeGrant() {
+    invalidateCurrentRead();
+    const result = grantGate.revoke();
+    if (!result.ok) showGrantFailure(result);
+    else {
+      state.pending = null;
+      fileInput.value = "";
+      checkbox.checked = false;
+      syncImportButton();
+      discardImportedState();
+      errorBox.textContent = "";
+      choice.textContent = "会话文件范围许可已撤销，待导入内容已丢弃。";
+      setStatus("本次页面会话的文件范围许可已撤销；已下载文件无法收回。");
+    }
+    syncGrantDisplay();
+    return result;
+  }
+
   fileInput.addEventListener("change", () => {
+    invalidateCurrentRead();
     const file = fileInput.files && fileInput.files[0] ? fileInput.files[0] : null;
     state.pending = file ? { type: "file", file } : null;
     checkbox.checked = false;
@@ -255,6 +387,7 @@ export function mountEvidenceBox(doc, env) {
     setStatus(choice.textContent);
   });
   armSample.addEventListener("click", () => {
+    invalidateCurrentRead();
     state.pending = { type: "sample" };
     fileInput.value = "";
     checkbox.checked = false;
@@ -262,6 +395,8 @@ export function mountEvidenceBox(doc, env) {
     choice.textContent = "已准备内嵌合成样本。尚未分析。";
     setStatus(choice.textContent);
   });
+  enableGrant.addEventListener("click", onEnableGrant);
+  revokeGrant.addEventListener("click", onRevokeGrant);
   checkbox.addEventListener("change", syncImportButton);
   importButton.addEventListener("click", () => { onImport().catch((error) => showFailure(error)); });
   clearButton.addEventListener("click", clearSession);
@@ -300,46 +435,74 @@ export function mountEvidenceBox(doc, env) {
   async function onImport() {
     if (!checkbox.checked || !state.pending) return;
     const acceptTimeAliasOption = acceptTimeAlias.checked === true;
-    const token = ++state.token;
     const pending = state.pending;
+    const filename = pending.type === "sample" ? env.sampleName : pending.file.name;
+    invalidateCurrentRead();
+    const token = state.token;
+    discardImportedState();
+    const grantCheck = grantGate.checkName(filename);
+    if (!grantCheck.ok) {
+      showGrantFailure(grantCheck);
+      return;
+    }
+    const grantId = grantCheck.grant.grant_id;
     stopPlayback();
     errorBox.textContent = "";
     setStatus("正在读取。");
-    const loaded = await loadPending(pending, token);
-    if (!loaded || token !== state.token) return;
-    const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
-      ? analyzeCsvText(loaded.text, {
-        byteLength: loaded.byteLength,
-        acceptTimeAlias: acceptTimeAliasOption,
-      })
-      : analyzeText(loaded.text, {
-        byteLength: loaded.byteLength,
+    try {
+      const loaded = await loadPending(pending, token, grantId);
+      if (!loaded || !importIsCurrent(token, grantId, filename)) return;
+      const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
+        ? analyzeCsvText(loaded.text, {
+          byteLength: loaded.byteLength,
+          acceptTimeAlias: acceptTimeAliasOption,
+        })
+        : analyzeText(loaded.text, {
+          byteLength: loaded.byteLength,
+          filename: loaded.filename,
+          bomAlreadyRemoved: loaded.bom,
+          acceptTimeAlias: acceptTimeAliasOption,
+        }));
+      const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
+      if (!importIsCurrent(token, grantId, filename)) return;
+      state.analysis = analysis;
+      state.sha = sha;
+      state.meta = {
         filename: loaded.filename,
-        bomAlreadyRemoved: loaded.bom,
-        acceptTimeAlias: acceptTimeAliasOption,
-      }));
-    const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
-    if (token !== state.token) return;
-    state.analysis = analysis;
-    state.sha = sha;
-    state.meta = {
-      filename: loaded.filename,
-      inputKind: loaded.inputKind,
-      byteLength: loaded.byteLength,
-      byteSource: loaded.byteSource,
-      bom: loaded.bom,
-    };
-    state.highlight = new Set();
-    state.cursor = 0;
-    state.proposalCursor = 0;
-    checkbox.checked = false;
-    syncImportButton();
-    renderAnalysis();
-    setStatus(analysis.ok ? "导入完成。若要再次导入，需要重新确认。" : "导入被拒绝。可以下载错误报告，或清除后重试。");
+        inputKind: loaded.inputKind,
+        byteLength: loaded.byteLength,
+        byteSource: loaded.byteSource,
+        bom: loaded.bom,
+      };
+      state.highlight = new Set();
+      state.cursor = 0;
+      state.proposalCursor = 0;
+      checkbox.checked = false;
+      syncImportButton();
+      renderAnalysis();
+      setStatus(analysis.ok ? "导入完成。若要再次导入，需要重新确认。" : "导入被拒绝。可以下载错误报告，或清除后重试。");
+    } catch (error) {
+      if (importIsCurrent(token, grantId, filename)) showFailure(error);
+    }
   }
 
-  async function loadPending(pending, token) {
+  function importIsCurrent(token, grantId, filename) {
+    const grant = grantGate.snapshot();
+    return token === state.token
+      && grant?.status === "active"
+      && grant.grant_id === grantId
+      && grantGate.checkName(filename).ok;
+  }
+
+  function recordContentRead() {
+    state.contentReadCount += 1;
+    if (typeof env.onContentRead === "function") env.onContentRead(state.contentReadCount);
+  }
+
+  async function loadPending(pending, token, grantId) {
     if (pending.type === "sample") {
+      if (!importIsCurrent(token, grantId, env.sampleName)) return null;
+      recordContentRead();
       const bytes = new TextEncoder().encode(env.sampleCsv);
       return {
         text: env.sampleCsv,
@@ -370,8 +533,9 @@ export function mountEvidenceBox(doc, env) {
         },
       };
     }
-    const bytes = new Uint8Array(await readArrayBuffer(file));
-    if (token !== state.token) return null;
+    const buffer = await readArrayBuffer(file, token, grantId);
+    if (!buffer || !importIsCurrent(token, grantId, file.name)) return null;
+    const bytes = new Uint8Array(buffer);
     const decoded = decodeUtf8(bytes);
     if (!decoded.ok) {
       return {
@@ -395,11 +559,27 @@ export function mountEvidenceBox(doc, env) {
     };
   }
 
-  function readArrayBuffer(file) {
+  function readArrayBuffer(file, token, grantId) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.addEventListener("load", () => resolve(reader.result));
-      reader.addEventListener("error", () => reject(reader.error || new Error("无法读取文件")));
+      state.reader = reader;
+      const finish = () => {
+        if (state.reader === reader) state.reader = null;
+      };
+      reader.addEventListener("load", () => {
+        finish();
+        resolve(importIsCurrent(token, grantId, file.name) ? reader.result : null);
+      });
+      reader.addEventListener("error", () => {
+        finish();
+        if (!importIsCurrent(token, grantId, file.name)) resolve(null);
+        else reject(reader.error || new Error("无法读取文件"));
+      });
+      reader.addEventListener("abort", () => {
+        finish();
+        resolve(null);
+      });
+      recordContentRead();
       reader.readAsArrayBuffer(file);
     });
   }
@@ -862,27 +1042,34 @@ export function mountEvidenceBox(doc, env) {
     link.remove();
   }
 
-  function clearSession() {
+  function invalidateCurrentRead() {
     state.token += 1;
+    const reader = state.reader;
+    state.reader = null;
+    if (reader && typeof reader.abort === "function") {
+      try {
+        reader.abort();
+      } catch {
+        // The token already invalidated both callbacks; abort is best effort.
+      }
+    }
+  }
+
+  function discardImportedState() {
     stopPlayback();
     if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
     state.lastUrl = null;
-    state.pending = null;
     state.analysis = null;
     state.meta = null;
     state.sha = null;
     state.highlight = new Set();
     state.cursor = 0;
     state.proposalCursor = 0;
-    fileInput.value = "";
-    checkbox.checked = false;
-    acceptTimeAlias.checked = false;
-    textFilter.value = "";
-    flaggedOnly.checked = false;
-    caseFilter.value = "";
-    flagFilter.value = "";
-    syncImportButton();
-    errorBox.textContent = "";
+    state.observedNodes = [];
+    state.proposalNodes = [];
+    state.progress = null;
+    observedStage.replaceChildren();
+    proposalStage.replaceChildren();
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;
@@ -890,6 +1077,24 @@ export function mountEvidenceBox(doc, env) {
     reportPreview.textContent = "";
     shaStatus.textContent = "尚未计算。";
     inputKind.textContent = "尚未载入。";
+  }
+
+  function clearSession() {
+    invalidateCurrentRead();
+    grantGate.clear();
+    discardImportedState();
+    state.pending = null;
+    fileInput.value = "";
+    grantNames.value = "";
+    checkbox.checked = false;
+    acceptTimeAlias.checked = false;
+    textFilter.value = "";
+    flaggedOnly.checked = false;
+    caseFilter.value = "";
+    flagFilter.value = "";
+    syncImportButton();
+    syncGrantDisplay();
+    errorBox.textContent = "";
     choice.textContent = "尚未选择文件，也没有准备样本。内容尚未读取。";
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
     tbody.replaceChildren();
@@ -902,4 +1107,27 @@ export function mountEvidenceBox(doc, env) {
     const any = analysis.cases.find((item) => item.ordered_steps.length && item.withheld_steps.length === 0);
     return (any || analysis.cases[0] || {}).case_id || "";
   }
+
+  return Object.freeze({
+    enableSessionGrant: onEnableGrant,
+    revokeSessionGrant: onRevokeGrant,
+    clearSession,
+    getState() {
+      return {
+        token: state.token,
+        content_read_count: state.contentReadCount,
+        grant: grantGate.snapshot(),
+        has_pending: Boolean(state.pending),
+        has_analysis: Boolean(state.analysis),
+        analysis: state.analysis,
+        has_meta: Boolean(state.meta),
+        has_sha: Boolean(state.sha),
+        derived_references: {
+          observed_nodes: state.observedNodes.length,
+          proposal_nodes: state.proposalNodes.length,
+          has_progress: Boolean(state.progress),
+        },
+      };
+    },
+  });
 }
