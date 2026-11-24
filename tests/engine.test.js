@@ -219,6 +219,201 @@ test("analyzeText dispatches by JSONL filename or first non-whitespace object ch
   assert.notEqual(analyzeCsvText(JSON.stringify(jsonEvent())).errors[0].code, "jsonl_syntax");
 });
 
+test("time alias stays off by default and for every non-strict opt-in value", () => {
+  const csvInputs = [
+    ...fs.readdirSync(path.join(root, "samples"))
+      .filter((name) => name.endsWith(".csv"))
+      .map((name) => fs.readFileSync(path.join(root, "samples", name), "utf8")),
+    canonicalEvidenceCsv.replace(",timestamp,", ",time,"),
+    canonicalEvidenceCsv.replace(",timestamp,", ",timestamp,time,").replace(",role,", ",2026-01-01T00:00:00Z,role,"),
+    "",
+    "broken,\"quote",
+  ];
+  const jsonlInputs = [
+    fs.readFileSync(path.join(root, "samples/positive-exact.jsonl"), "utf8"),
+    jsonl((() => {
+      const object = jsonEvent({ time: "2026-01-01T00:00:00Z" });
+      delete object.timestamp;
+      return object;
+    })()),
+    jsonl(jsonEvent({ time: "2026-01-01T00:00:00Z" })),
+    "{broken",
+  ];
+  const disabledValues = [undefined, false, 0, "true", "1", null, {}, []];
+  for (const text of csvInputs) {
+    const baseline = analyzeCsvText(text);
+    for (const value of disabledValues) {
+      assert.deepEqual(analyzeCsvText(text, { acceptTimeAlias: value }), baseline);
+    }
+  }
+  for (const text of jsonlInputs) {
+    const baseline = engine.analyzeJsonlText(text);
+    for (const value of disabledValues) {
+      assert.deepEqual(engine.analyzeJsonlText(text, { acceptTimeAlias: value }), baseline);
+    }
+  }
+
+  const csvTimeOnly = analyzeCsvText(canonicalEvidenceCsv.replace(",timestamp,", ",time,"));
+  assert.deepEqual(csvTimeOnly.errors[0], {
+    code: "missing_column",
+    message: "表头缺少必要列。（timestamp）",
+    column: "timestamp",
+  });
+  const csvBoth = analyzeCsvText([
+    "case_id,activity,timestamp,time,role,source,evidence_id",
+    "C,inquiry_received,2026-01-01T00:00:00Z,2026-01-01T00:00:00Z,sales,email,E-1",
+    "",
+  ].join("\n"));
+  assert.deepEqual(csvBoth.errors[0], {
+    code: "unexpected_column",
+    message: "表头有本原型不读取的列。（time）",
+    column: "time",
+  });
+});
+
+test("strict time alias normalizes CSV and JSONL to canonical timestamp results", () => {
+  const canonicalCsv = canonicalEvidenceCsv;
+  const aliasCsv = canonicalCsv.replace(",timestamp,", ",time,");
+  const canonicalCsvAnalysis = analyzeCsvText(canonicalCsv);
+  const aliasCsvAnalysis = analyzeCsvText(aliasCsv, { acceptTimeAlias: true });
+  assert.deepEqual(aliasCsvAnalysis, canonicalCsvAnalysis);
+  assert.equal(JSON.stringify(aliasCsvAnalysis).includes('"time"'), false);
+  assert.deepEqual(serializeEventsCsv(aliasCsvAnalysis.rows), serializeEventsCsv(canonicalCsvAnalysis.rows));
+  assert.deepEqual(
+    engine.analyzeText(aliasCsv, { filename: "events.csv", acceptTimeAlias: true }),
+    canonicalCsvAnalysis,
+  );
+
+  const canonicalObject = jsonEvent();
+  const aliasObject = { ...canonicalObject, time: canonicalObject.timestamp };
+  delete aliasObject.timestamp;
+  const canonicalJsonlAnalysis = engine.analyzeJsonlText(jsonl(canonicalObject));
+  const aliasJsonlAnalysis = engine.analyzeJsonlText(jsonl(aliasObject), { acceptTimeAlias: true });
+  assert.deepEqual(aliasJsonlAnalysis, canonicalJsonlAnalysis);
+  assert.deepEqual(serializeEventsCsv(aliasJsonlAnalysis.rows), serializeEventsCsv(canonicalJsonlAnalysis.rows));
+  assert.deepEqual(
+    engine.analyzeText(jsonl(aliasObject), { filename: "events.jsonl", acceptTimeAlias: true }),
+    canonicalJsonlAnalysis,
+  );
+  assert.deepEqual(buildReport(aliasJsonlAnalysis), buildReport(canonicalJsonlAnalysis));
+
+  assert.deepEqual(analyzeCsvText(canonicalCsv, { acceptTimeAlias: true }), canonicalCsvAnalysis);
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(canonicalObject), { acceptTimeAlias: true }), canonicalJsonlAnalysis);
+});
+
+test("strict time alias rejects conflicting or absent time columns with fixed shapes", () => {
+  const conflictMessage = "表头不能同时包含 timestamp 和 time。";
+  const csvBoth = [
+    "case_id,activity,timestamp,time,role,source,evidence_id",
+    "C,inquiry_received,2026-01-01T00:00:00Z,2026-01-01T00:00:00Z,sales,email,E-1",
+    "",
+  ].join("\n");
+  const expectedConflict = { code: "conflicting_time_columns", message: conflictMessage };
+  assert.deepEqual(analyzeCsvText(csvBoth, { acceptTimeAlias: true }).errors[0], expectedConflict);
+  assert.equal(Object.hasOwn(analyzeCsvText(csvBoth, { acceptTimeAlias: true }).errors[0], "line"), false);
+  assert.deepEqual(
+    engine.analyzeJsonlText(jsonl(jsonEvent({ time: "2026-01-01T00:00:00Z" })), { acceptTimeAlias: true }).errors[0],
+    expectedConflict,
+  );
+
+  const noTimeCsv = [
+    "case_id,activity,role,source,evidence_id",
+    "C,inquiry_received,sales,email,E-1",
+    "",
+  ].join("\n");
+  const expectedMissing = {
+    code: "missing_column",
+    message: "表头缺少必要列。（timestamp）",
+    column: "timestamp",
+  };
+  assert.deepEqual(analyzeCsvText(noTimeCsv, { acceptTimeAlias: true }).errors[0], expectedMissing);
+  const noTimeObject = jsonEvent();
+  delete noTimeObject.timestamp;
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(noTimeObject), { acceptTimeAlias: true }).errors[0], expectedMissing);
+
+  const duplicateTime = [
+    "case_id,activity,time,time,role,source,evidence_id",
+    "C,inquiry_received,one,two,sales,email,E-1",
+    "",
+  ].join("\n");
+  assert.equal(analyzeCsvText(duplicateTime, { acceptTimeAlias: true }).errors[0].code, "duplicate_header");
+});
+
+test("strict time alias uses canonical timestamp empty-value flags", () => {
+  const aliasCsv = [
+    "case_id,activity,time,role,source,evidence_id",
+    "C,inquiry_received,   ,sales,email,E-1",
+    "",
+  ].join("\n");
+  const canonicalCsv = aliasCsv.replace(",time,", ",timestamp,");
+  const csvResult = analyzeCsvText(aliasCsv, { acceptTimeAlias: true });
+  assert.deepEqual(csvResult, analyzeCsvText(canonicalCsv));
+  assert.deepEqual(csvResult.rows[0].flags, ["excluded_from_duration", "missing_timestamp"]);
+
+  const blankAlias = jsonEvent({ time: "   " });
+  delete blankAlias.timestamp;
+  const blankCanonical = jsonEvent({ timestamp: "   " });
+  const jsonResult = engine.analyzeJsonlText(jsonl(blankAlias), { acceptTimeAlias: true });
+  assert.deepEqual(jsonResult, engine.analyzeJsonlText(jsonl(blankCanonical)));
+  assert.deepEqual(jsonResult.rows[0].flags, ["excluded_from_duration", "missing_timestamp"]);
+
+  const nullAlias = jsonEvent({ time: null });
+  delete nullAlias.timestamp;
+  assert.deepEqual(
+    engine.analyzeJsonlText(jsonl(nullAlias), { acceptTimeAlias: true }).errors[0],
+    { code: "jsonl_syntax", message: "JSONL 每个非空行必须是合法的 JSON 对象。", line: 1 },
+  );
+});
+
+test("JSONL time alias is decided independently for every later object", () => {
+  const first = jsonEvent();
+  const secondCanonical = jsonEvent({
+    activity: "requirements_logged",
+    timestamp: "2026-01-01T01:00:00Z",
+    evidence_id: "E-JSONL-2",
+  });
+  const secondAlias = { ...secondCanonical, time: secondCanonical.timestamp };
+  delete secondAlias.timestamp;
+  const mixed = engine.analyzeJsonlText(jsonl(first, secondAlias), { acceptTimeAlias: true });
+  assert.deepEqual(mixed, engine.analyzeJsonlText(jsonl(first, secondCanonical)));
+
+  const laterConflict = { ...secondCanonical, time: secondCanonical.timestamp };
+  const conflict = engine.analyzeJsonlText(jsonl(first, laterConflict), { acceptTimeAlias: true });
+  assert.deepEqual(conflict.errors[0], {
+    code: "conflicting_time_columns",
+    message: "表头不能同时包含 timestamp 和 time。",
+  });
+  assert.equal(Object.hasOwn(conflict.errors[0], "line"), false);
+
+  const laterMissing = { ...secondCanonical };
+  delete laterMissing.timestamp;
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(first, laterMissing), { acceptTimeAlias: true }).errors[0], {
+    code: "missing_column",
+    message: "表头缺少必要列。（timestamp）",
+    column: "timestamp",
+  });
+});
+
+test("nearby time-like names never become aliases", () => {
+  for (const column of ["Time", "TIME", "times", "datetime", "date", "created_at", "时间"]) {
+    const csv = canonicalEvidenceCsv.replace(",timestamp,", `,${column},`);
+    const expected = analyzeCsvText(csv);
+    assert.deepEqual(analyzeCsvText(csv, { acceptTimeAlias: true }), expected, column);
+    assert.equal(expected.errors[0].code, "missing_column", column);
+    assert.equal(expected.errors[0].column, "timestamp", column);
+  }
+
+  for (const column of ["Time", "created_at"]) {
+    const object = jsonEvent({ [column]: "2026-01-01T00:00:00Z" });
+    delete object.timestamp;
+    assert.deepEqual(
+      engine.analyzeJsonlText(jsonl(object), { acceptTimeAlias: true }),
+      engine.analyzeJsonlText(jsonl(object)),
+      column,
+    );
+  }
+});
+
 test("all existing CSV samples retain their baseline analyzeCsvText results", () => {
   const baseline = {
     "invalid-header.csv": "69a1af74cd7f4dffef6c914f485f1ca413703f0b29c074e234adc85c16fc43a4",

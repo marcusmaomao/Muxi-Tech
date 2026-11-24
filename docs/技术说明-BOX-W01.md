@@ -10,11 +10,13 @@
 
 `case_id, activity, timestamp, role, source`，以及 `evidence` 或兼容旧名 `evidence_id` 中的恰好一个。
 
+`timestamp` 仍是规范时间字段。调用方只有显式传入 `acceptTimeAlias: true` 时，才可用精确小写的 `time` 代替 `timestamp`；缺省、`false` 及其他任何非严格 `true` 的值都关闭此映射。启用后，同时出现 `timestamp` 和 `time` 会以 `conflicting_time_columns` 整份拒绝，不比较两值；仅有 `time` 时先归一化为内部 `raw.timestamp`。导出 CSV、JSON 报告和行结构仍只有 `timestamp`，不记录开关状态或别名来源。`Time`、`created_at` 等其他名称不是别名。
+
 `evidence` 输入会归一化为内部字段 `raw.evidence_id`；内部、JSON、导出 CSV 和界面的 `evidence_id`、`from_evidence_id` 与 `to_evidence_id` 保持不变。两个证据列同时出现时整份拒绝；两者都缺时按缺少规范列 `evidence` 拒绝。证据单元格为空时仍标记 `missing_evidence_id` 和 `excluded_from_duration`。
 
 解析按 RFC 4180 的逗号、引号和双写引号处理，也接受引号内的换行。表头或数据行列数不是 6，就整份拒绝，不错位拼接。字段先去掉首尾空白。空白等于缺失。
 
-JSONL 把 CSV 字段契约换成逐行 JSON 对象：正文空白行忽略，每个非空行必须是对象，且对象的每个字段值必须是字符串。非法 JSON、非对象或任一非字符串值会以 `jsonl_syntax` 整份拒绝，并记录 1 起算的物理行号。每个对象独立检查双证据键、缺字段和多余字段，检查顺序与 CSV 表头相同；不同对象可以分别使用 `evidence` 或 `evidence_id`。仅文件开头的 BOM 会被忽略。
+JSONL 把 CSV 字段契约换成逐行 JSON 对象：正文空白行忽略，每个非空行必须是对象，且对象的每个字段值必须是字符串。非法 JSON、非对象或任一非字符串值会以 `jsonl_syntax` 整份拒绝，并记录 1 起算的物理行号。每个对象独立检查双证据键、时间键冲突、缺字段和多余字段，检查顺序与 CSV 表头相同；不同对象可以分别使用 `evidence` 或 `evidence_id`，别名启用时也可以分别使用 `timestamp` 或仅用 `time`。仅文件开头的 BOM 会被忽略。
 
 重复 JSON 对象键是本切片明确未覆盖的边界：标准 `JSON.parse` 不能可靠检测，通常会保留后出现的值。本实现不声称能识别这种重复，也不为它提供假通过测试。
 
@@ -138,6 +140,8 @@ SHA-256 只调用 `crypto.subtle.digest`。成功时 `input_sha256` 是 64 位�
 `src/ui.js` 只用 `textContent`、`createElement` 和属性设置文本。导入的字符串不会被当成 HTML。浏览器测试确认：脚本模样的活动是表格里的文本节点，`document.images` 为 0，脚本标签仍只有页面自己那一个，没有对话框。
 
 文件选择接受 `.csv` 和 `.jsonl`，只记下 `File` 对象和大小。按下确认并导入之后才 `FileReader.readAsArrayBuffer`。超过字节上限时不创建读取。内嵌样本不经过 `FileReader`。
+
+页面的「将输入列 time 映射为 timestamp（默认关闭）」复选框只在每次点击导入时读取。换文件保留勾选状态，但仍会重置权属确认；清除会话会关闭别名复选框。单独改变勾选不会重跑已完成的分析，也不写入任何浏览器持久存储。
 
 清除会增加一次作废记号，丢掉分析、字节、对象 URL 和勾选。不调用浏览器存储。测试比对了导入前后的 storage 键。
 

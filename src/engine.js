@@ -99,6 +99,7 @@ export const ERROR_GLOSS = Object.freeze({
   csv_bad_column_count: "某一行的列数不是 6。已整份拒绝，没有错位拼接。",
   jsonl_syntax: "JSONL 每个非空行必须是合法的 JSON 对象。",
   conflicting_evidence_columns: "表头不能同时包含 evidence 和 evidence_id。",
+  conflicting_time_columns: "表头不能同时包含 timestamp 和 time。",
   missing_column: "表头缺少必要列。",
   unexpected_column: "表头有本原型不读取的列。",
   duplicate_header: "表头有重复列名。",
@@ -507,21 +508,27 @@ export function analyzeCsvText(text, options = {}) {
   if (!parsed.ok) return failure(parsed.code, { record_index: parsed.record_index });
   if (parsed.records.length === 0) return failure("empty_input");
 
-  return analyzeRecords(parsed.records);
+  return analyzeRecords(parsed.records, options);
 }
 
-function analyzeRecords(records, recordEvidenceColumns = null) {
+function analyzeRecords(records, options = {}, recordEvidenceColumns = null) {
   const header = records[0].map((cell) => cell.trim());
   if (new Set(header).size !== header.length) return failure("duplicate_header");
   const hasCanonicalEvidence = header.includes("evidence");
   const hasLegacyEvidence = header.includes("evidence_id");
   if (hasCanonicalEvidence && hasLegacyEvidence) return failure("conflicting_evidence_columns");
+  const acceptTimeAlias = options.acceptTimeAlias === true;
+  const hasTimestamp = header.includes("timestamp");
+  const hasTime = header.includes("time");
+  if (acceptTimeAlias && hasTimestamp && hasTime) return failure("conflicting_time_columns");
   const errors = [];
   for (const column of REQUIRED_INPUT_COLUMNS) {
+    if (column === "timestamp" && acceptTimeAlias && hasTime) continue;
     if (!header.includes(column)) errors.push({ column, code: "missing_column" });
   }
   if (!hasCanonicalEvidence && !hasLegacyEvidence) errors.push({ column: "evidence", code: "missing_column" });
   for (const column of header) {
+    if (column === "time" && acceptTimeAlias && !hasTimestamp) continue;
     if (!REQUIRED_INPUT_COLUMNS.includes(column) && !EVIDENCE_INPUT_COLUMNS.includes(column)) {
       errors.push({ column, code: "unexpected_column" });
     }
@@ -542,6 +549,7 @@ function analyzeRecords(records, recordEvidenceColumns = null) {
 
   const indexOf = Object.fromEntries(header.map((name, index) => [name, index]));
   const evidenceInputColumn = hasCanonicalEvidence ? "evidence" : "evidence_id";
+  const timestampInputColumn = acceptTimeAlias && !hasTimestamp && hasTime ? "time" : "timestamp";
   const preliminary = [];
   for (let i = 0; i < dataRecords.length; i += 1) {
     const record = dataRecords[i];
@@ -550,10 +558,12 @@ function analyzeRecords(records, recordEvidenceColumns = null) {
     }
     const raw = {};
     for (const column of REQUIRED_COLUMNS) {
-      const valueColumn = column === "evidence_id" ? evidenceInputColumn : column;
+      const valueColumn = column === "evidence_id"
+        ? evidenceInputColumn
+        : (column === "timestamp" ? timestampInputColumn : column);
       const inputColumn = column === "evidence_id"
         ? (recordEvidenceColumns ? recordEvidenceColumns[i] : evidenceInputColumn)
-        : column;
+        : valueColumn;
       raw[column] = record[indexOf[valueColumn]].trim();
       if ([...raw[column]].length > LIMITS.maxFieldChars) {
         return failure("field_too_long", {
@@ -841,12 +851,17 @@ function analyzeRecords(records, recordEvidenceColumns = null) {
   };
 }
 
-function jsonlStructureFailure(object) {
+function jsonlStructureFailure(object, options = {}) {
   const keys = Object.keys(object);
   const hasCanonicalEvidence = keys.includes("evidence");
   const hasLegacyEvidence = keys.includes("evidence_id");
   if (hasCanonicalEvidence && hasLegacyEvidence) return failure("conflicting_evidence_columns");
+  const acceptTimeAlias = options.acceptTimeAlias === true;
+  const hasTimestamp = keys.includes("timestamp");
+  const hasTime = keys.includes("time");
+  if (acceptTimeAlias && hasTimestamp && hasTime) return failure("conflicting_time_columns");
   for (const column of REQUIRED_INPUT_COLUMNS) {
+    if (column === "timestamp" && acceptTimeAlias && hasTime) continue;
     if (!keys.includes(column)) {
       return failure("missing_column", {
         column,
@@ -861,6 +876,7 @@ function jsonlStructureFailure(object) {
     });
   }
   for (const column of keys) {
+    if (column === "time" && acceptTimeAlias && !hasTimestamp) continue;
     if (!REQUIRED_INPUT_COLUMNS.includes(column) && !EVIDENCE_INPUT_COLUMNS.includes(column)) {
       return failure("unexpected_column", {
         column,
@@ -902,14 +918,23 @@ export function analyzeJsonlText(text, options = {}) {
     if (Object.values(object).some((value) => typeof value !== "string")) {
       return failure("jsonl_syntax", { line: index + 1 });
     }
-    const structural = jsonlStructureFailure(object);
+    const structural = jsonlStructureFailure(object, options);
     if (structural) return structural;
     const evidenceInputColumn = Object.hasOwn(object, "evidence") ? "evidence" : "evidence_id";
-    records.push(REQUIRED_COLUMNS.map((column) => object[column === "evidence_id" ? evidenceInputColumn : column]));
+    const timestampInputColumn = options.acceptTimeAlias === true
+      && !Object.hasOwn(object, "timestamp")
+      && Object.hasOwn(object, "time")
+      ? "time"
+      : "timestamp";
+    records.push(REQUIRED_COLUMNS.map((column) => {
+      if (column === "evidence_id") return object[evidenceInputColumn];
+      if (column === "timestamp") return object[timestampInputColumn];
+      return object[column];
+    }));
     recordEvidenceColumns.push(evidenceInputColumn);
   }
   if (records.length === 1) return failure("empty_input");
-  return analyzeRecords(records, recordEvidenceColumns);
+  return analyzeRecords(records, options, recordEvidenceColumns);
 }
 
 export function analyzeText(text, options = {}) {

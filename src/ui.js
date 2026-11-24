@@ -107,6 +107,7 @@ export function mountEvidenceBox(doc, env) {
   const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain,.jsonl" });
   const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
   const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
+  const acceptTimeAlias = h("input", { id: "accept-time-alias", type: "checkbox" });
   const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
   const clearButton = h("button", { id: "clear-session", class: "secondary", type: "button", text: "清除本会话" });
   const choice = h("p", { id: "choice-line", text: "尚未选择文件，也没有准备样本。内容尚未读取。" });
@@ -118,6 +119,7 @@ export function mountEvidenceBox(doc, env) {
       h("div", {}, [h("p", { text: "从本机选择。选择本身不会读取内容。" }), fileInput, choice]),
       h("div", {}, [h("p", { text: "或使用随页面内嵌的合成样本。准备之后仍要确认。" }), armSample]),
     ]),
+    h("label", { class: "check" }, [acceptTimeAlias, h("span", { text: "将输入列 time 映射为 timestamp（默认关闭）" })]),
     h("label", { class: "check" }, [checkbox, h("span", { text: "我有权在这一次导入中使用所选内容。确认只留在当前页面内存里；清除后，或下一次导入前，都要重新确认。" })]),
     h("div", { class: "actions" }, [importButton, clearButton]),
   );
@@ -297,6 +299,7 @@ export function mountEvidenceBox(doc, env) {
 
   async function onImport() {
     if (!checkbox.checked || !state.pending) return;
+    const acceptTimeAliasOption = acceptTimeAlias.checked === true;
     const token = ++state.token;
     const pending = state.pending;
     stopPlayback();
@@ -305,11 +308,15 @@ export function mountEvidenceBox(doc, env) {
     const loaded = await loadPending(pending, token);
     if (!loaded || token !== state.token) return;
     const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
-      ? analyzeCsvText(loaded.text, { byteLength: loaded.byteLength })
+      ? analyzeCsvText(loaded.text, {
+        byteLength: loaded.byteLength,
+        acceptTimeAlias: acceptTimeAliasOption,
+      })
       : analyzeText(loaded.text, {
         byteLength: loaded.byteLength,
         filename: loaded.filename,
         bomAlreadyRemoved: loaded.bom,
+        acceptTimeAlias: acceptTimeAliasOption,
       }));
     const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
     if (token !== state.token) return;
@@ -869,6 +876,7 @@ export function mountEvidenceBox(doc, env) {
     state.proposalCursor = 0;
     fileInput.value = "";
     checkbox.checked = false;
+    acceptTimeAlias.checked = false;
     textFilter.value = "";
     flaggedOnly.checked = false;
     caseFilter.value = "";

@@ -92,6 +92,53 @@ test("the built HTML exposes JSONL dispatch and offers JSONL file selection", ()
   );
 });
 
+test("the built HTML exposes the default-off time-alias control and forwards each import choice", () => {
+  const html = buildHtml();
+  assert.match(html, /id: "accept-time-alias", type: "checkbox"/);
+  assert.match(html, /将输入列 time 映射为 timestamp（默认关闭）/);
+  assert.doesNotMatch(html, /id: "accept-time-alias"[^\n]*checked/);
+  assert.equal((html.match(/acceptTimeAlias: acceptTimeAliasOption/g) || []).length, 2);
+  assert.match(html, /const acceptTimeAliasOption = acceptTimeAlias\.checked === true;/);
+
+  const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  const selectionText = source.indexOf("选择本身不会读取内容。");
+  const aliasLabel = source.indexOf("将输入列 time 映射为 timestamp（默认关闭）");
+  const rightsLabel = source.indexOf("我有权在这一次导入中使用所选内容。");
+  assert.ok(selectionText < aliasLabel && aliasLabel < rightsLabel);
+
+  const fileChange = source.slice(
+    source.indexOf('fileInput.addEventListener("change"'),
+    source.indexOf('armSample.addEventListener("click"'),
+  );
+  const sampleArm = source.slice(
+    source.indexOf('armSample.addEventListener("click"'),
+    source.indexOf('checkbox.addEventListener("change"'),
+  );
+  assert.doesNotMatch(fileChange, /acceptTimeAlias\.checked\s*=/);
+  assert.doesNotMatch(sampleArm, /acceptTimeAlias\.checked\s*=/);
+  assert.doesNotMatch(source, /acceptTimeAlias\.addEventListener/);
+
+  const clearSession = source.slice(source.indexOf("function clearSession()"), source.indexOf("function defaultCaseId"));
+  assert.match(clearSession, /acceptTimeAlias\.checked = false;/);
+  assert.match(fileChange, /checkbox\.checked = false;/);
+});
+
+test("artifact APIs keep embedded timestamp sample identical with time alias on or off", () => {
+  const html = buildHtml();
+  const start = html.indexOf("<script>") + "<script>".length;
+  const end = html.indexOf("</script>");
+  const sandbox = { console, crypto, TextEncoder, TextDecoder, URL, Blob, Uint8Array, Date, Map, Set };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(html.slice(start, end), sandbox, { filename: "built-offline-demo.html" });
+  const defaultResult = sandbox.FDE_EVIDENCE.analyzeCsvText(sandbox.FDE_EMBEDDED_SAMPLE_CSV);
+  const enabledResult = sandbox.FDE_EVIDENCE.analyzeCsvText(
+    sandbox.FDE_EMBEDDED_SAMPLE_CSV,
+    { acceptTimeAlias: true },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(enabledResult)), JSON.parse(JSON.stringify(defaultResult)));
+});
+
 test("source files do not call the network or interpolate markup", () => {
   const files = ["src/engine.js", "src/ui.js", "src/styles.css", "scripts/build-html.mjs"];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
