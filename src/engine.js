@@ -97,6 +97,7 @@ export const ERROR_GLOSS = Object.freeze({
   csv_unclosed_quote: "CSV 引号没有闭合。",
   csv_stray_quote: "CSV 字段中有无法解释的引号。",
   csv_bad_column_count: "某一行的列数不是 6。已整份拒绝，没有错位拼接。",
+  jsonl_syntax: "JSONL 每个非空行必须是合法的 JSON 对象。",
   conflicting_evidence_columns: "表头不能同时包含 evidence 和 evidence_id。",
   missing_column: "表头缺少必要列。",
   unexpected_column: "表头有本原型不读取的列。",
@@ -460,7 +461,7 @@ function failure(code, extra = {}) {
     code,
     message: extra.message || ERROR_GLOSS[code] || code,
   };
-  for (const key of ["record_index", "column", "field_length", "byte_length", "row_count", "limit"]) {
+  for (const key of ["record_index", "line", "column", "field_length", "byte_length", "row_count", "limit"]) {
     if (extra[key] != null) error[key] = extra[key];
   }
   if (extra.prefix != null) error.prefix = extra.prefix;
@@ -506,7 +507,11 @@ export function analyzeCsvText(text, options = {}) {
   if (!parsed.ok) return failure(parsed.code, { record_index: parsed.record_index });
   if (parsed.records.length === 0) return failure("empty_input");
 
-  const header = parsed.records[0].map((cell) => cell.trim());
+  return analyzeRecords(parsed.records);
+}
+
+function analyzeRecords(records, recordEvidenceColumns = null) {
+  const header = records[0].map((cell) => cell.trim());
   if (new Set(header).size !== header.length) return failure("duplicate_header");
   const hasCanonicalEvidence = header.includes("evidence");
   const hasLegacyEvidence = header.includes("evidence_id");
@@ -529,7 +534,7 @@ export function analyzeCsvText(text, options = {}) {
     });
   }
 
-  const dataRecords = parsed.records.slice(1);
+  const dataRecords = records.slice(1);
   if (dataRecords.length === 0) return failure("no_data_rows");
   if (dataRecords.length > LIMITS.maxDataRows) {
     return failure("too_many_rows", { row_count: dataRecords.length, limit: LIMITS.maxDataRows });
@@ -545,8 +550,11 @@ export function analyzeCsvText(text, options = {}) {
     }
     const raw = {};
     for (const column of REQUIRED_COLUMNS) {
-      const inputColumn = column === "evidence_id" ? evidenceInputColumn : column;
-      raw[column] = record[indexOf[inputColumn]].trim();
+      const valueColumn = column === "evidence_id" ? evidenceInputColumn : column;
+      const inputColumn = column === "evidence_id"
+        ? (recordEvidenceColumns ? recordEvidenceColumns[i] : evidenceInputColumn)
+        : column;
+      raw[column] = record[indexOf[valueColumn]].trim();
       if ([...raw[column]].length > LIMITS.maxFieldChars) {
         return failure("field_too_long", {
           record_index: i + 1,
@@ -833,6 +841,89 @@ export function analyzeCsvText(text, options = {}) {
   };
 }
 
+function jsonlStructureFailure(object) {
+  const keys = Object.keys(object);
+  const hasCanonicalEvidence = keys.includes("evidence");
+  const hasLegacyEvidence = keys.includes("evidence_id");
+  if (hasCanonicalEvidence && hasLegacyEvidence) return failure("conflicting_evidence_columns");
+  for (const column of REQUIRED_INPUT_COLUMNS) {
+    if (!keys.includes(column)) {
+      return failure("missing_column", {
+        column,
+        message: `${ERROR_GLOSS.missing_column}（${column}）`,
+      });
+    }
+  }
+  if (!hasCanonicalEvidence && !hasLegacyEvidence) {
+    return failure("missing_column", {
+      column: "evidence",
+      message: `${ERROR_GLOSS.missing_column}（evidence）`,
+    });
+  }
+  for (const column of keys) {
+    if (!REQUIRED_INPUT_COLUMNS.includes(column) && !EVIDENCE_INPUT_COLUMNS.includes(column)) {
+      return failure("unexpected_column", {
+        column,
+        message: `${ERROR_GLOSS.unexpected_column}（${column}）`,
+      });
+    }
+  }
+  return null;
+}
+
+export function analyzeJsonlText(text, options = {}) {
+  if (typeof text !== "string") return failure("empty_input");
+  const source = options.bomAlreadyRemoved ? text : text.replace(/^\uFEFF/, "");
+  if (!source.includes("\uFEFF") && source.trim() === "") return failure("empty_input");
+  const declared = Number.isFinite(options.byteLength) ? options.byteLength : null;
+  if (declared != null && declared > LIMITS.maxFileBytes) {
+    return failure("file_too_large", { byte_length: declared, limit: LIMITS.maxFileBytes });
+  }
+  const utf8Bytes = encodedByteLength(text);
+  if (utf8Bytes > LIMITS.maxFileBytes) {
+    return failure("file_too_large", { byte_length: utf8Bytes, limit: LIMITS.maxFileBytes });
+  }
+
+  const records = [REQUIRED_COLUMNS];
+  const recordEvidenceColumns = [];
+  const lines = source.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line.includes("\uFEFF") && line.trim() === "") continue;
+    let object;
+    try {
+      object = JSON.parse(line);
+    } catch {
+      return failure("jsonl_syntax", { line: index + 1 });
+    }
+    if (object === null || typeof object !== "object" || Array.isArray(object)) {
+      return failure("jsonl_syntax", { line: index + 1 });
+    }
+    if (Object.values(object).some((value) => typeof value !== "string")) {
+      return failure("jsonl_syntax", { line: index + 1 });
+    }
+    const structural = jsonlStructureFailure(object);
+    if (structural) return structural;
+    const evidenceInputColumn = Object.hasOwn(object, "evidence") ? "evidence" : "evidence_id";
+    records.push(REQUIRED_COLUMNS.map((column) => object[column === "evidence_id" ? evidenceInputColumn : column]));
+    recordEvidenceColumns.push(evidenceInputColumn);
+  }
+  if (records.length === 1) return failure("empty_input");
+  return analyzeRecords(records, recordEvidenceColumns);
+}
+
+export function analyzeText(text, options = {}) {
+  const filename = typeof options.filename === "string"
+    ? options.filename.split(/[\\/]/).at(-1)
+    : "";
+  const source = typeof text === "string" && !options.bomAlreadyRemoved ? text.replace(/^\uFEFF/, "") : text;
+  const content = typeof source === "string" ? source.replace(/^[^\S\uFEFF]+/, "") : source;
+  if (/\.jsonl$/i.test(filename) || (typeof content === "string" && content.startsWith("{"))) {
+    return analyzeJsonlText(text, options);
+  }
+  return analyzeCsvText(text, options);
+}
+
 function addFlag(row, flag) {
   if (!row.flags.includes(flag)) row.flags.push(flag);
   row.flags.sort();
@@ -979,7 +1070,9 @@ export function installEvidenceApi(target = globalThis) {
   target.FDE_EVIDENCE = {
     ALGORITHM_VERSION,
     LIMITS,
+    analyzeText,
     analyzeCsvText,
+    analyzeJsonlText,
     buildReport,
     stringifyReport,
     decodeUtf8,

@@ -6,6 +6,7 @@ import {
   LIMITS,
   PROPOSAL_ANIMATION,
   ROW_FLAG_GLOSS,
+  analyzeText,
   analyzeCsvText,
   buildReport,
   decodeUtf8,
@@ -103,7 +104,7 @@ export function mountEvidenceBox(doc, env) {
     h("span", { class: "badge future", text: "模型推断 · 未交付" }),
   );
 
-  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain" });
+  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain,.jsonl" });
   const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
   const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
   const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
@@ -111,8 +112,8 @@ export function mountEvidenceBox(doc, env) {
   const choice = h("p", { id: "choice-line", text: "尚未选择文件，也没有准备样本。内容尚未读取。" });
   panel.append(
     h("p", { class: "index", text: "01  导入" }),
-    h("h2", { text: "选择一份 CSV" }),
-    h("p", { text: `上限 ${LIMITS.maxFileBytes} 字节、${LIMITS.maxDataRows} 行、每字段 ${LIMITS.maxFieldChars} 个 Unicode 码位。超过上限会整份拒绝，不截断后继续算。编码需为 UTF-8，可带 BOM，字段可用引号。` }),
+    h("h2", { text: "选择一份 CSV 或 JSONL" }),
+    h("p", { text: `上限 ${LIMITS.maxFileBytes} 字节、${LIMITS.maxDataRows} 行、每字段 ${LIMITS.maxFieldChars} 个 Unicode 码位。超过上限会整份拒绝，不截断后继续算。编码需为 UTF-8，可带 BOM；CSV 字段可用引号，JSONL 每个非空行需为对象。` }),
     h("div", { class: "grid-2" }, [
       h("div", {}, [h("p", { text: "从本机选择。选择本身不会读取内容。" }), fileInput, choice]),
       h("div", {}, [h("p", { text: "或使用随页面内嵌的合成样本。准备之后仍要确认。" }), armSample]),
@@ -303,7 +304,13 @@ export function mountEvidenceBox(doc, env) {
     setStatus("正在读取。");
     const loaded = await loadPending(pending, token);
     if (!loaded || token !== state.token) return;
-    const analysis = loaded.early || analyzeCsvText(loaded.text, { byteLength: loaded.byteLength });
+    const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
+      ? analyzeCsvText(loaded.text, { byteLength: loaded.byteLength })
+      : analyzeText(loaded.text, {
+        byteLength: loaded.byteLength,
+        filename: loaded.filename,
+        bomAlreadyRemoved: loaded.bom,
+      }));
     const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
     if (token !== state.token) return;
     state.analysis = analysis;

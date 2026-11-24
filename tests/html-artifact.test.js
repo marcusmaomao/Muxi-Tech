@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
-import { analyzeCsvText } from "../src/engine.js";
+import { analyzeCsvText, analyzeText } from "../src/engine.js";
 import { buildHtml } from "../scripts/build-html.mjs";
 import { autoplayAllowed } from "../src/ui.js";
 
@@ -71,6 +71,25 @@ test("the HTML script is the same engine and does not analyze on load", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(fromArtifact)), JSON.parse(JSON.stringify(fromSource)));
   assert.equal(autoplayAllowed(true), false);
   assert.equal(autoplayAllowed(false), true);
+});
+
+test("the built HTML exposes JSONL dispatch and offers JSONL file selection", () => {
+  const html = buildHtml();
+  assert.match(html, /accept: "\.csv,text\/csv,text\/plain,\.jsonl"/);
+  assert.match(html, /bomAlreadyRemoved: loaded\.bom/);
+  const start = html.indexOf("<script>") + "<script>".length;
+  const end = html.indexOf("</script>");
+  const sandbox = { console, crypto, TextEncoder, TextDecoder, URL, Blob, Uint8Array, Date, Map, Set };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(html.slice(start, end), sandbox, { filename: "built-offline-demo.html" });
+  const jsonl = '{"case_id":"C","activity":"inquiry_received","timestamp":"2026-01-01T00:00:00Z","role":"r","source":"s","evidence_id":"E"}\n';
+  assert.equal(typeof sandbox.FDE_EVIDENCE.analyzeText, "function");
+  assert.equal(typeof sandbox.FDE_EVIDENCE.analyzeJsonlText, "function");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(sandbox.FDE_EVIDENCE.analyzeText(jsonl, { filename: "events.jsonl" }))),
+    JSON.parse(JSON.stringify(analyzeText(jsonl, { filename: "events.jsonl" }))),
+  );
 });
 
 test("source files do not call the network or interpolate markup", () => {

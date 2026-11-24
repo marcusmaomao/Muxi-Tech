@@ -494,6 +494,7 @@ const ERROR_GLOSS = Object.freeze({
   csv_unclosed_quote: "CSV 引号没有闭合。",
   csv_stray_quote: "CSV 字段中有无法解释的引号。",
   csv_bad_column_count: "某一行的列数不是 6。已整份拒绝，没有错位拼接。",
+  jsonl_syntax: "JSONL 每个非空行必须是合法的 JSON 对象。",
   conflicting_evidence_columns: "表头不能同时包含 evidence 和 evidence_id。",
   missing_column: "表头缺少必要列。",
   unexpected_column: "表头有本原型不读取的列。",
@@ -857,7 +858,7 @@ function failure(code, extra = {}) {
     code,
     message: extra.message || ERROR_GLOSS[code] || code,
   };
-  for (const key of ["record_index", "column", "field_length", "byte_length", "row_count", "limit"]) {
+  for (const key of ["record_index", "line", "column", "field_length", "byte_length", "row_count", "limit"]) {
     if (extra[key] != null) error[key] = extra[key];
   }
   if (extra.prefix != null) error.prefix = extra.prefix;
@@ -903,7 +904,11 @@ function analyzeCsvText(text, options = {}) {
   if (!parsed.ok) return failure(parsed.code, { record_index: parsed.record_index });
   if (parsed.records.length === 0) return failure("empty_input");
 
-  const header = parsed.records[0].map((cell) => cell.trim());
+  return analyzeRecords(parsed.records);
+}
+
+function analyzeRecords(records, recordEvidenceColumns = null) {
+  const header = records[0].map((cell) => cell.trim());
   if (new Set(header).size !== header.length) return failure("duplicate_header");
   const hasCanonicalEvidence = header.includes("evidence");
   const hasLegacyEvidence = header.includes("evidence_id");
@@ -926,7 +931,7 @@ function analyzeCsvText(text, options = {}) {
     });
   }
 
-  const dataRecords = parsed.records.slice(1);
+  const dataRecords = records.slice(1);
   if (dataRecords.length === 0) return failure("no_data_rows");
   if (dataRecords.length > LIMITS.maxDataRows) {
     return failure("too_many_rows", { row_count: dataRecords.length, limit: LIMITS.maxDataRows });
@@ -942,8 +947,11 @@ function analyzeCsvText(text, options = {}) {
     }
     const raw = {};
     for (const column of REQUIRED_COLUMNS) {
-      const inputColumn = column === "evidence_id" ? evidenceInputColumn : column;
-      raw[column] = record[indexOf[inputColumn]].trim();
+      const valueColumn = column === "evidence_id" ? evidenceInputColumn : column;
+      const inputColumn = column === "evidence_id"
+        ? (recordEvidenceColumns ? recordEvidenceColumns[i] : evidenceInputColumn)
+        : column;
+      raw[column] = record[indexOf[valueColumn]].trim();
       if ([...raw[column]].length > LIMITS.maxFieldChars) {
         return failure("field_too_long", {
           record_index: i + 1,
@@ -1230,6 +1238,89 @@ function analyzeCsvText(text, options = {}) {
   };
 }
 
+function jsonlStructureFailure(object) {
+  const keys = Object.keys(object);
+  const hasCanonicalEvidence = keys.includes("evidence");
+  const hasLegacyEvidence = keys.includes("evidence_id");
+  if (hasCanonicalEvidence && hasLegacyEvidence) return failure("conflicting_evidence_columns");
+  for (const column of REQUIRED_INPUT_COLUMNS) {
+    if (!keys.includes(column)) {
+      return failure("missing_column", {
+        column,
+        message: `${ERROR_GLOSS.missing_column}（${column}）`,
+      });
+    }
+  }
+  if (!hasCanonicalEvidence && !hasLegacyEvidence) {
+    return failure("missing_column", {
+      column: "evidence",
+      message: `${ERROR_GLOSS.missing_column}（evidence）`,
+    });
+  }
+  for (const column of keys) {
+    if (!REQUIRED_INPUT_COLUMNS.includes(column) && !EVIDENCE_INPUT_COLUMNS.includes(column)) {
+      return failure("unexpected_column", {
+        column,
+        message: `${ERROR_GLOSS.unexpected_column}（${column}）`,
+      });
+    }
+  }
+  return null;
+}
+
+function analyzeJsonlText(text, options = {}) {
+  if (typeof text !== "string") return failure("empty_input");
+  const source = options.bomAlreadyRemoved ? text : text.replace(/^\uFEFF/, "");
+  if (!source.includes("\uFEFF") && source.trim() === "") return failure("empty_input");
+  const declared = Number.isFinite(options.byteLength) ? options.byteLength : null;
+  if (declared != null && declared > LIMITS.maxFileBytes) {
+    return failure("file_too_large", { byte_length: declared, limit: LIMITS.maxFileBytes });
+  }
+  const utf8Bytes = encodedByteLength(text);
+  if (utf8Bytes > LIMITS.maxFileBytes) {
+    return failure("file_too_large", { byte_length: utf8Bytes, limit: LIMITS.maxFileBytes });
+  }
+
+  const records = [REQUIRED_COLUMNS];
+  const recordEvidenceColumns = [];
+  const lines = source.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line.includes("\uFEFF") && line.trim() === "") continue;
+    let object;
+    try {
+      object = JSON.parse(line);
+    } catch {
+      return failure("jsonl_syntax", { line: index + 1 });
+    }
+    if (object === null || typeof object !== "object" || Array.isArray(object)) {
+      return failure("jsonl_syntax", { line: index + 1 });
+    }
+    if (Object.values(object).some((value) => typeof value !== "string")) {
+      return failure("jsonl_syntax", { line: index + 1 });
+    }
+    const structural = jsonlStructureFailure(object);
+    if (structural) return structural;
+    const evidenceInputColumn = Object.hasOwn(object, "evidence") ? "evidence" : "evidence_id";
+    records.push(REQUIRED_COLUMNS.map((column) => object[column === "evidence_id" ? evidenceInputColumn : column]));
+    recordEvidenceColumns.push(evidenceInputColumn);
+  }
+  if (records.length === 1) return failure("empty_input");
+  return analyzeRecords(records, recordEvidenceColumns);
+}
+
+function analyzeText(text, options = {}) {
+  const filename = typeof options.filename === "string"
+    ? options.filename.split(/[\\/]/).at(-1)
+    : "";
+  const source = typeof text === "string" && !options.bomAlreadyRemoved ? text.replace(/^\uFEFF/, "") : text;
+  const content = typeof source === "string" ? source.replace(/^[^\S\uFEFF]+/, "") : source;
+  if (/\.jsonl$/i.test(filename) || (typeof content === "string" && content.startsWith("{"))) {
+    return analyzeJsonlText(text, options);
+  }
+  return analyzeCsvText(text, options);
+}
+
 function addFlag(row, flag) {
   if (!row.flags.includes(flag)) row.flags.push(flag);
   row.flags.sort();
@@ -1376,7 +1467,9 @@ function installEvidenceApi(target = globalThis) {
   target.FDE_EVIDENCE = {
     ALGORITHM_VERSION,
     LIMITS,
+    analyzeText,
     analyzeCsvText,
+    analyzeJsonlText,
     buildReport,
     stringifyReport,
     decodeUtf8,
@@ -1485,7 +1578,7 @@ function mountEvidenceBox(doc, env) {
     h("span", { class: "badge future", text: "模型推断 · 未交付" }),
   );
 
-  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain" });
+  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain,.jsonl" });
   const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
   const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
   const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
@@ -1493,8 +1586,8 @@ function mountEvidenceBox(doc, env) {
   const choice = h("p", { id: "choice-line", text: "尚未选择文件，也没有准备样本。内容尚未读取。" });
   panel.append(
     h("p", { class: "index", text: "01  导入" }),
-    h("h2", { text: "选择一份 CSV" }),
-    h("p", { text: `上限 ${LIMITS.maxFileBytes} 字节、${LIMITS.maxDataRows} 行、每字段 ${LIMITS.maxFieldChars} 个 Unicode 码位。超过上限会整份拒绝，不截断后继续算。编码需为 UTF-8，可带 BOM，字段可用引号。` }),
+    h("h2", { text: "选择一份 CSV 或 JSONL" }),
+    h("p", { text: `上限 ${LIMITS.maxFileBytes} 字节、${LIMITS.maxDataRows} 行、每字段 ${LIMITS.maxFieldChars} 个 Unicode 码位。超过上限会整份拒绝，不截断后继续算。编码需为 UTF-8，可带 BOM；CSV 字段可用引号，JSONL 每个非空行需为对象。` }),
     h("div", { class: "grid-2" }, [
       h("div", {}, [h("p", { text: "从本机选择。选择本身不会读取内容。" }), fileInput, choice]),
       h("div", {}, [h("p", { text: "或使用随页面内嵌的合成样本。准备之后仍要确认。" }), armSample]),
@@ -1685,7 +1778,13 @@ function mountEvidenceBox(doc, env) {
     setStatus("正在读取。");
     const loaded = await loadPending(pending, token);
     if (!loaded || token !== state.token) return;
-    const analysis = loaded.early || analyzeCsvText(loaded.text, { byteLength: loaded.byteLength });
+    const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
+      ? analyzeCsvText(loaded.text, { byteLength: loaded.byteLength })
+      : analyzeText(loaded.text, {
+        byteLength: loaded.byteLength,
+        filename: loaded.filename,
+        bomAlreadyRemoved: loaded.bom,
+      }));
     const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
     if (token !== state.token) return;
     state.analysis = analysis;

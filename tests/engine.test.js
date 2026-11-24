@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import * as engine from "../src/engine.js";
 import {
   LIMITS,
   analyzeCsvText,
@@ -29,6 +31,22 @@ const canonicalEvidenceCsv = [
 ].join("\n");
 const legacyEvidenceCsv = canonicalEvidenceCsv.replace(",evidence\n", ",evidence_id\n");
 
+function jsonEvent(overrides = {}) {
+  return {
+    case_id: "CASE-JSONL-1",
+    activity: "inquiry_received",
+    timestamp: "2026-01-01T00:00:00Z",
+    role: "sales",
+    source: "email",
+    evidence_id: "E-JSONL-1",
+    ...overrides,
+  };
+}
+
+function jsonl(...objects) {
+  return `${objects.map((object) => JSON.stringify(object)).join("\n")}\n`;
+}
+
 function pair(analysis, from, to) {
   const found = analysis.aggregates.find((item) => item.from_activity === from && item.to_activity === to);
   assert.ok(found, `${from} -> ${to}`);
@@ -44,6 +62,176 @@ function caseOf(analysis, id) {
 test("civil day count for the unix epoch is zero", () => {
   assert.equal(daysFromCivil(1970, 1, 1), 0);
   assert.equal(daysFromCivil(1970, 1, 2), 1);
+});
+
+test("JSONL positive sample is analysis-equivalent to the CSV sample", () => {
+  const positiveJsonl = fs.readFileSync(path.join(root, "samples/positive-exact.jsonl"), "utf8");
+  assert.deepEqual(engine.analyzeJsonlText(positiveJsonl), analyzeCsvText(positive));
+});
+
+test("JSONL accepts either evidence key and preserves empty-evidence flags", () => {
+  const legacy = jsonEvent();
+  const canonical = { ...legacy, evidence: legacy.evidence_id };
+  delete canonical.evidence_id;
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(canonical)), engine.analyzeJsonlText(jsonl(legacy)));
+
+  const blankJson = engine.analyzeJsonlText(jsonl({ ...legacy, evidence_id: "" }));
+  const blankCsv = analyzeCsvText([
+    "case_id,activity,timestamp,role,source,evidence_id",
+    "CASE-JSONL-1,inquiry_received,2026-01-01T00:00:00Z,sales,email,",
+    "",
+  ].join("\n"));
+  assert.deepEqual(blankJson, blankCsv);
+  assert.deepEqual(blankJson.rows[0].flags, ["excluded_from_duration", "missing_evidence_id"]);
+});
+
+test("JSONL object keys use CSV structural error ordering and messages", () => {
+  const both = engine.analyzeJsonlText(jsonl({ ...jsonEvent(), evidence: "E-NEW" }));
+  assert.deepEqual(both.errors[0], {
+    code: "conflicting_evidence_columns",
+    message: "表头不能同时包含 evidence 和 evidence_id。",
+  });
+
+  const noEvidence = jsonEvent();
+  delete noEvidence.evidence_id;
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(noEvidence)).errors[0], {
+    code: "missing_column",
+    message: "表头缺少必要列。（evidence）",
+    column: "evidence",
+  });
+
+  const timeOnly = jsonEvent({ time: "2026-01-01T00:00:00Z" });
+  delete timeOnly.timestamp;
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(timeOnly)).errors[0], {
+    code: "missing_column",
+    message: "表头缺少必要列。（timestamp）",
+    column: "timestamp",
+  });
+
+  const timestampAndTime = engine.analyzeJsonlText(jsonl(jsonEvent({ time: "2026-01-01T00:00:00Z" })));
+  assert.deepEqual(timestampAndTime.errors[0], {
+    code: "unexpected_column",
+    message: "表头有本原型不读取的列。（time）",
+    column: "time",
+  });
+});
+
+test("JSONL ignores one opening BOM, CRLF, and physical blank lines", () => {
+  const first = jsonEvent();
+  const second = jsonEvent({
+    activity: "requirements_logged",
+    timestamp: "2026-01-01T01:00:00Z",
+    evidence_id: "E-JSONL-2",
+  });
+  const plain = engine.analyzeJsonlText(jsonl(first, second));
+  const decorated = engine.analyzeJsonlText(`\uFEFF\r\n${JSON.stringify(first)}\r\n \t\r\n${JSON.stringify(second)}\r\n`);
+  assert.deepEqual(decorated, plain);
+});
+
+test("JSONL rejects a BOM in the body or after a BOM already removed by decoding", () => {
+  const message = "JSONL 每个非空行必须是合法的 JSON 对象。";
+  assert.deepEqual(engine.analyzeJsonlText(`\n\uFEFF\n${JSON.stringify(jsonEvent())}`).errors[0], {
+    code: "jsonl_syntax",
+    message,
+    line: 2,
+  });
+  assert.deepEqual(engine.analyzeJsonlText("\uFEFF\uFEFF").errors[0], {
+    code: "jsonl_syntax",
+    message,
+    line: 1,
+  });
+  const decoded = engine.decodeUtf8(new TextEncoder().encode(`\uFEFF\uFEFF${JSON.stringify(jsonEvent())}`));
+  assert.equal(decoded.bom, true);
+  assert.deepEqual(engine.analyzeText(decoded.text, {
+    filename: "double-bom.jsonl",
+    byteLength: decoded.byte_length,
+    bomAlreadyRemoved: decoded.bom,
+  }).errors[0], {
+    code: "jsonl_syntax",
+    message,
+    line: 1,
+  });
+});
+
+test("JSONL syntax failures have the exact message and physical line", () => {
+  const message = "JSONL 每个非空行必须是合法的 JSON 对象。";
+  const inputs = [
+    ["invalid JSON", "\n{broken", 2],
+    ["null line", "\nnull", 2],
+    ["array line", "\n[]", 2],
+    ["string line", "\n\"value\"", 2],
+    ["number field", `\n${JSON.stringify(jsonEvent({ role: 1 }))}`, 2],
+    ["boolean field", `\n${JSON.stringify(jsonEvent({ role: true }))}`, 2],
+    ["null field", `\n${JSON.stringify(jsonEvent({ role: null }))}`, 2],
+    ["array field", `\n${JSON.stringify(jsonEvent({ role: [] }))}`, 2],
+    ["object field", `\n${JSON.stringify(jsonEvent({ role: {} }))}`, 2],
+  ];
+  for (const [name, text, line] of inputs) {
+    const result = engine.analyzeJsonlText(text);
+    assert.equal(result.ok, false, name);
+    assert.deepEqual(result.errors[0], { code: "jsonl_syntax", message, line }, name);
+  }
+});
+
+test("JSONL validates every later object's own keys", () => {
+  const valid = jsonEvent();
+  const missing = jsonEvent({ evidence_id: "E-2" });
+  delete missing.role;
+  assert.equal(engine.analyzeJsonlText(jsonl(valid, missing)).errors[0].column, "role");
+
+  const extra = jsonEvent({ evidence_id: "E-2", extra: "value" });
+  assert.deepEqual(engine.analyzeJsonlText(jsonl(valid, extra)).errors[0], {
+    code: "unexpected_column",
+    message: "表头有本原型不读取的列。（extra）",
+    column: "extra",
+  });
+
+  const conflict = jsonEvent({ evidence_id: "E-2", evidence: "E-OTHER" });
+  assert.equal(engine.analyzeJsonlText(jsonl(valid, conflict)).errors[0].code, "conflicting_evidence_columns");
+});
+
+test("JSONL empty forms and existing limits match CSV rejection contracts", () => {
+  assert.equal(engine.analyzeJsonlText("").errors[0].code, "empty_input");
+  assert.equal(engine.analyzeJsonlText("\uFEFF \r\n\t\n").errors[0].code, "empty_input");
+  assert.equal(engine.analyzeJsonlText("{", { byteLength: LIMITS.maxFileBytes + 1 }).errors[0].code, "file_too_large");
+  const tooManyRows = Array.from({ length: LIMITS.maxDataRows + 1 }, (_, index) => jsonEvent({ evidence_id: `E-${index}` }));
+  assert.equal(engine.analyzeJsonlText(jsonl(...tooManyRows)).errors[0].code, "too_many_rows");
+  const long = "x".repeat(LIMITS.maxFieldChars + 1);
+  tooManyRows[0].source = long;
+  assert.equal(engine.analyzeJsonlText(jsonl(...tooManyRows)).errors[0].code, "too_many_rows");
+  const fieldFailure = engine.analyzeJsonlText(jsonl(jsonEvent({ source: long })));
+  assert.equal(fieldFailure.errors[0].code, "field_too_long");
+  assert.equal(fieldFailure.errors[0].column, "source");
+  const canonical = jsonEvent({ evidence: long });
+  delete canonical.evidence_id;
+  assert.equal(engine.analyzeJsonlText(jsonl(canonical)).errors[0].column, "evidence");
+  assert.equal(engine.analyzeJsonlText(jsonl(jsonEvent({ evidence_id: long }))).errors[0].column, "evidence_id");
+});
+
+test("analyzeText dispatches by JSONL filename or first non-whitespace object character", () => {
+  const forced = engine.analyzeText('"not an object"', { filename: "folder/INPUT.JsOnL" });
+  assert.equal(forced.errors[0].code, "jsonl_syntax");
+  assert.notEqual(forced.errors[0].code, "csv_stray_quote");
+
+  const sniffed = engine.analyzeText(`\uFEFF \n${JSON.stringify(jsonEvent())}`);
+  assert.deepEqual(sniffed, engine.analyzeJsonlText(`\uFEFF \n${JSON.stringify(jsonEvent())}`));
+  assert.deepEqual(engine.analyzeText(canonicalEvidenceCsv), analyzeCsvText(canonicalEvidenceCsv));
+  assert.notEqual(analyzeCsvText(JSON.stringify(jsonEvent())).errors[0].code, "jsonl_syntax");
+});
+
+test("all existing CSV samples retain their baseline analyzeCsvText results", () => {
+  const baseline = {
+    "invalid-header.csv": "69a1af74cd7f4dffef6c914f485f1ca413703f0b29c074e234adc85c16fc43a4",
+    "issue-rows.csv": "69a1af74cd7f4dffef6c914f485f1ca413703f0b29c074e234adc85c16fc43a4",
+    "positive-exact.csv": "596b416ffea3168c0853982b97dc7a40318a7f4493337d43aa0cc1aafbc702ef",
+    "synthetic-quotation-events.csv": "996a5e1dc4afccd4451abeb6e853d4f97c746fbd7eccda8db65ec5bed89bb648",
+    "unclosed-quote.csv": "c347c1f4e7c0bfbc3f83d9cf0643213cc86d0f486ffd0d4dd2b74d46b05461d3",
+  };
+  for (const [name, expected] of Object.entries(baseline)) {
+    const text = fs.readFileSync(path.join(root, "samples", name), "utf8");
+    const actual = crypto.createHash("sha256").update(JSON.stringify(analyzeCsvText(text))).digest("hex");
+    assert.equal(actual, expected, name);
+  }
 });
 
 test("parser agrees with an independent python clock", () => {
