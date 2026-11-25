@@ -219,7 +219,7 @@ async function waitFor(condition, description, timeoutMs = 1000) {
   }
 }
 
-function mount() {
+function mount(sampleName = "synthetic-quotation-events.csv") {
   const doc = new FakeDocument();
   const original = globalThis.FileReader;
   ControlledFileReader.instances = [];
@@ -227,7 +227,7 @@ function mount() {
   globalThis.FileReader = ControlledFileReader;
   const control = ui.mountEvidenceBox(doc, {
     sampleCsv,
-    sampleName: "synthetic-quotation-events.csv",
+    sampleName,
     now: (() => {
       let tick = 0;
       return () => `2026-11-24T00:00:0${++tick}.000Z`;
@@ -242,6 +242,35 @@ function mount() {
     },
   };
 }
+
+test("prepared embedded sample exposes its exact name as text without bypassing consent or grant", async (t) => {
+  const sampleName = "sample-<img src=x onerror=alert(1)>.csv";
+  const { doc, control, restore } = mount(sampleName);
+  t.after(restore);
+
+  get(doc, "arm-sample").dispatch("click");
+
+  const expected = `已准备内嵌合成样本：${sampleName}。尚未分析。`;
+  assert.equal(get(doc, "choice-line").textContent, expected);
+  assert.equal(get(doc, "status-line").textContent, expected);
+  assert.equal(doc.body.querySelector("img"), null);
+  assert.equal(control.getState().grant, null);
+  assert.equal(control.getState().has_pending, true);
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(control.getState().content_read_count, 0);
+  assert.equal(get(doc, "import-button").disabled, true);
+
+  get(doc, "import-button").dispatch("click");
+  await settle();
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(control.getState().content_read_count, 0);
+
+  confirmAndImport(doc);
+  await settle();
+  assert.equal(get(doc, "error-box").textContent, "没有有效的会话文件范围许可，不能读取文件。");
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(control.getState().content_read_count, 0);
+});
 
 test("session grant parser and state machine enforce exact errors and monotonic ids", () => {
   assert.equal(typeof ui.createSessionGrantGate, "function");

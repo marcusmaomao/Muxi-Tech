@@ -115,6 +115,7 @@ export function mountEvidenceBox(doc, env) {
     progress: null,
     observedNodes: [],
     proposalNodes: [],
+    viewGeneration: 0,
   };
 
   const h = (tag, props = {}, kids = []) => {
@@ -392,7 +393,7 @@ export function mountEvidenceBox(doc, env) {
     fileInput.value = "";
     checkbox.checked = false;
     syncImportButton();
-    choice.textContent = "已准备内嵌合成样本。尚未分析。";
+    choice.textContent = `已准备内嵌合成样本：${env.sampleName}。尚未分析。`;
     setStatus(choice.textContent);
   });
   enableGrant.addEventListener("click", onEnableGrant);
@@ -683,6 +684,7 @@ export function mountEvidenceBox(doc, env) {
     if (!state.analysis || !state.analysis.ok) return;
     const filter = currentFilter();
     tbody.replaceChildren();
+    const viewGeneration = ++state.viewGeneration;
     let visible = 0;
     for (const row of state.analysis.rows) {
       if (filter.unlinkedOnly && row.raw.case_id) continue;
@@ -690,12 +692,11 @@ export function mountEvidenceBox(doc, env) {
       visible += 1;
       const tr = h("tr", { "data-record": String(row.record_index), tabindex: "0" });
       if (state.highlight.has(row.record_index)) tr.classList.add("is-hit");
-      const select = () => showDetail(row);
+      const select = () => showDetail(row, viewGeneration);
       tr.addEventListener("click", select);
       tr.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          select();
+          if (select()) event.preventDefault();
         }
       });
       const activity = row.raw.activity ? `${row.raw.activity} · ${row.activity_gloss}` : "（空）";
@@ -728,7 +729,14 @@ export function mountEvidenceBox(doc, env) {
     counter.textContent = `表格显示 ${visible} / ${state.analysis.rows.length} 行。筛选不改变间隔。`;
   }
 
-  function showDetail(row) {
+  function showDetail(row, viewGeneration) {
+    const grant = grantGate.snapshot();
+    if (
+      grant?.status !== "active"
+      || !state.analysis?.ok
+      || !state.analysis.rows.includes(row)
+      || viewGeneration !== state.viewGeneration
+    ) return false;
     const pairs = [
       ["record_index", String(row.record_index)],
       ["case_id", row.raw.case_id || "（空）"],
@@ -744,6 +752,7 @@ export function mountEvidenceBox(doc, env) {
       ["excluded_from_duration", row.excluded_from_duration ? "yes" : "no"],
     ];
     detail.replaceChildren(h("dl", {}, pairs.flatMap(([key, value]) => [h("dt", { text: key }), h("dd", { text: value })])));
+    return true;
   }
 
   function renderCases() {
@@ -1068,8 +1077,11 @@ export function mountEvidenceBox(doc, env) {
     state.observedNodes = [];
     state.proposalNodes = [];
     state.progress = null;
+    state.viewGeneration += 1;
     observedStage.replaceChildren();
     proposalStage.replaceChildren();
+    tbody.replaceChildren();
+    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;
@@ -1096,8 +1108,6 @@ export function mountEvidenceBox(doc, env) {
     syncGrantDisplay();
     errorBox.textContent = "";
     choice.textContent = "尚未选择文件，也没有准备样本。内容尚未读取。";
-    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
-    tbody.replaceChildren();
     setStatus("已清除。这次导入的内容已从页面内存丢弃，没有写入浏览器存储。");
   }
 
