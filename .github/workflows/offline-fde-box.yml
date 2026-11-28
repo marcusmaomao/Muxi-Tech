@@ -1,0 +1,40 @@
+# Path-filtered CI for the offline-fde-box subdirectory only.
+# Does not change ci.yml or security.yml platform workflows.
+# Does not run browser tests, --no-sandbox, or npm test:all.
+name: offline-fde-box
+
+on:
+  push:
+    paths:
+      - "offline-fde-box/**"
+      - ".github/workflows/offline-fde-box.yml"
+  pull_request:
+    paths:
+      - "offline-fde-box/**"
+      - ".github/workflows/offline-fde-box.yml"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: offline-fde-box
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+
+      - name: Build HTML artifact
+        run: node scripts/build-html.mjs
+
+      - name: Official four-file tests
+        run: node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js tests/session-grant.test.js
+
+      - name: Rebuild and confirm HTML is unchanged
+        run: |
+          node scripts/build-html.mjs
+          git diff --exit-code -- offline-demo.html
