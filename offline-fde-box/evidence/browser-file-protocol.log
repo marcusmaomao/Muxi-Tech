@@ -1,0 +1,21 @@
+chrome Chrome/157.0.8103.50
+network emulation offline=true
+download path /tmp/fde-box-downloads
+storage before {"local":[],"session":[]}
+dom {"images":0,"scripts":1,"xss":0,"kind":"当前载入：用户选择的本地文件（synthetic-quotation-events.csv）。这不是合成样本徽章。","sha":"501f7266a306aa4e9d9bf4fc09d9489161cd5c0b13c6f11e3432d73db85cf0e9","subtle":true,"checked":false,"importDisabled":true}
+hostile text parents TD,B
+screenshot /agent/repos/tmp-d220dfbba4ffb3ff/evidence/screenshots/imported-evidence-top.png
+screenshot /agent/repos/tmp-d220dfbba4ffb3ff/evidence/screenshots/imported-hostile-row.png
+screenshot /agent/repos/tmp-d220dfbba4ffb3ff/evidence/screenshots/bottleneck-highlight.png
+screenshot /agent/repos/tmp-d220dfbba4ffb3ff/evidence/screenshots/replay-theater.png
+step 观测起点 1 / 13。还没有间隔。 -> 观测 1 / 12：40 分。两端都在词表内。
+playback 提案示意 4 / 4：成本、草拟、复核、发出画在一起。没有对应的观测缩短。
+report sha computed kind local_file
+download dir ["fde-evidence-box-events-sanitized.csv","fde-evidence-box-report.json"]
+screenshot /agent/repos/tmp-d220dfbba4ffb3ff/evidence/screenshots/rejected-header.png
+header error 表头缺少必要列。（case_id）
+prefers-reduced-motion matches true
+reduced motion held at 提案示意 1 / 4：询价已记录。没有对应的观测缩短。 then stepped
+network requests 1
+request file:///agent/repos/tmp-d220dfbba4ffb3ff/offline-demo.html via other
+browser file:// assertions passed
