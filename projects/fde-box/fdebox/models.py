@@ -7,14 +7,50 @@ import re
 
 from .domain import canonical
 
+DEFAULT_OLLAMA_PORT = 11434
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(:[A-Za-z0-9][A-Za-z0-9_.-]{0,39})?")
+MIN_ACTION_LENGTH = 4
+MAX_ACTION_LENGTH = 60
+ADVICE_FORMAT = {
+    "type": "object",
+    "properties": {
+        "actions": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {"type": "string", "minLength": MIN_ACTION_LENGTH, "maxLength": MAX_ACTION_LENGTH},
+        },
+    },
+    "required": ["actions"],
+    "additionalProperties": False,
+}
 
 
 def valid_model(name):
     return bool(MODEL_NAME.fullmatch(name) and "cloud" not in name.lower())
 
 
-def suggest(model, report, port=11434):
+def parse_actions(text):
+    if not isinstance(text, str):
+        return None
+    result = json.loads(text)
+    if not isinstance(result, dict) or set(result) != {"actions"}:
+        return None
+    actions = result["actions"]
+    if not isinstance(actions, list) or len(actions) != 2 or not all(isinstance(action, str) for action in actions):
+        return None
+    actions = [action.strip() for action in actions]
+    if len(set(actions)) != 2 or any(
+        not MIN_ACTION_LENGTH <= len(action) <= MAX_ACTION_LENGTH or len(action.splitlines()) != 1
+        for action in actions
+    ):
+        return None
+    output = "\n".join(f"{number}. {action}" for number, action in enumerate(actions, start=1))
+    output.encode("utf-8")
+    return output
+
+
+def suggest(model, report, port=DEFAULT_OLLAMA_PORT):
     if not model:
         return {"status": "disabled"}
     if report["dataset"] != "synthetic":
@@ -28,9 +64,11 @@ def suggest(model, report, port=11434):
     payload = {
         "model": model,
         "stream": False,
-        "prompt": "你在看合成预检统计。用简体中文给出两项建议核对的工作。不要判断专业合规或声称已经交付。\n"
+        "think": False,
+        "format": ADVICE_FORMAT,
+        "prompt": "你是资料预检复核员。根据以下合成统计，用简体中文给出两条具体核对动作，每条不超过35字。请使用 actions JSON 数组输出，不要判断专业合规或声称已经交付。\n"
                   + canonical(facts).decode(),
-        "options": {"num_predict": 220},
+        "options": {"temperature": 0, "num_predict": 220},
     }
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
     try:
@@ -38,10 +76,10 @@ def suggest(model, report, port=11434):
         response = connection.getresponse()
         if response.status == 200:
             data = json.loads(response.read(32 * 1024 + 1))
-            if isinstance(data, dict) and isinstance(data.get("response"), str) and data["response"].strip():
-                text = data["response"][:1500]
-                text.encode("utf-8")
-                return {"status": "available", "text": text}
+            if isinstance(data, dict):
+                text = parse_actions(data.get("response"))
+                if text:
+                    return {"status": "available", "text": text}
     except (OSError, http.client.HTTPException, ValueError, RecursionError):
         pass
     finally:
