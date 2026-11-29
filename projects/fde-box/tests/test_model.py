@@ -3,7 +3,7 @@ import json
 from threading import Thread
 import unittest
 
-from fdebox.domain import analyze, validate
+from fdebox.domain import analyze, canonical, validate
 from fdebox.evaluation import demo_bundle
 from fdebox.models import suggest, valid_model
 
@@ -18,7 +18,12 @@ class LocalModelTests(unittest.TestCase):
                 if len(requests) == 1:
                     self.send_response(200)
                     self.end_headers()
-                    self.wfile.write(b'{"response":"Review both items."}')
+                    text = '{"actions":["Review the fields.","Find the missing file."]}'
+                    self.wfile.write(canonical({"response": text}))
+                elif len(requests) == 2:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(canonical({"response": "Model analysis was returned instead of actions."}))
                 else:
                     self.send_response(302)
                     self.send_header("Location", "/should-not-follow")
@@ -33,8 +38,10 @@ class LocalModelTests(unittest.TestCase):
             try:
                 data = validate(demo_bundle("needs-fix"))
                 first = suggest("test:1", analyze(data), server.server_port)
-                self.assertEqual(first, {"status": "available", "text": "Review both items."})
+                self.assertEqual(first, {"status": "available", "text": "1. Review the fields.\n2. Find the missing file."})
                 self.assertEqual(requests[0][0], "/api/generate")
+                self.assertIs(requests[0][1]["think"], False)
+                self.assertEqual(requests[0][1]["format"]["required"], ["actions"])
                 prompt = requests[0][1]["prompt"]
                 self.assertNotIn("WL-042", prompt)
                 self.assertNotIn("125", prompt)
@@ -43,7 +50,8 @@ class LocalModelTests(unittest.TestCase):
                 self.assertEqual(suggest("test:1", analyze(data), server.server_port), {"status": "synthetic_only"})
                 data["dataset"] = "synthetic"
                 self.assertEqual(suggest("test:1", analyze(data), server.server_port), {"status": "unavailable"})
-                self.assertEqual(len(requests), 2)
+                self.assertEqual(suggest("test:1", analyze(data), server.server_port), {"status": "unavailable"})
+                self.assertEqual(len(requests), 3)
             finally:
                 server.shutdown()
                 thread.join()
