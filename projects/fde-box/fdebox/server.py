@@ -12,7 +12,7 @@ from urllib.parse import unquote
 from .domain import MAX_BYTES, Problem, canonical, decode, shape
 from .evaluation import demo_bundle, evaluate
 from .ledger import Ledger
-from .models import suggest, valid_model
+from .models import DEFAULT_OLLAMA_PORT, suggest, valid_model
 from .roadmap import SCENARIOS
 from .verify import verify_files
 
@@ -26,9 +26,10 @@ CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'sel
 
 
 class Workbench(ThreadingHTTPServer):
-    def __init__(self, port, ledger, model=""):
+    def __init__(self, port, ledger, model="", ollama_port=DEFAULT_OLLAMA_PORT):
         self.ledger = ledger
         self.model = model
+        self.ollama_port = ollama_port
         super().__init__(("127.0.0.1", port), Handler)
 
     @property
@@ -165,7 +166,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         else:
             shape(body, "", "建议请求")
-            self.json(suggest(self.server.model, ledger.detail(revision_id)["report"]))
+            report = ledger.detail(revision_id)["report"]
+            self.json(suggest(self.server.model, report, self.server.ollama_port))
 
 
 def main():
@@ -173,6 +175,8 @@ def main():
     parser.add_argument("--port", type=int, default=8765, help="本机 HTTP 端口，0 表示自动选择")
     parser.add_argument("--db", type=Path, default=Path("data/fdebox.sqlite3"), help="本地 SQLite 路径")
     parser.add_argument("--ollama-model", default="", help="可选，已在本机准备好的模型名称")
+    parser.add_argument("--ollama-port", type=int, default=DEFAULT_OLLAMA_PORT,
+                        help=f"Ollama 本机回环端口，默认 {DEFAULT_OLLAMA_PORT}")
     parser.add_argument("--verify", type=Path, nargs=2, metavar=("HANDOFF", "INPUT"),
                         help="读取交付和原始资料包，离线核对指纹和报告")
     args = parser.parse_args()
@@ -185,10 +189,12 @@ def main():
         return
     if not 0 <= args.port < 65536:
         parser.error("端口必须在 0 至 65535 之间")
+    if not 1 <= args.ollama_port <= 65535:
+        parser.error("Ollama 端口必须在 1 至 65535 之间")
     if args.ollama_model and not valid_model(args.ollama_model):
         parser.error("请输入本地模型名及可选标签，不能使用云模型")
     os.umask(0o077)
-    with Workbench(args.port, Ledger(args.db), args.ollama_model) as server:
+    with Workbench(args.port, Ledger(args.db), args.ollama_model, args.ollama_port) as server:
         print(f"Muxi FDE Box · http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
