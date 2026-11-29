@@ -40,13 +40,19 @@ CI 同样构建 `fde-box.pyz`，成功后可从相应 Actions 运行的 `fde-box
 
 ## 可选本地模型
 
-核心流程由确定性规则运行。需要演示模型建议时，在入场前准备获准的 Ollama、已下载的本地模型和相应许可，在隔离网络中将本机 Ollama 配置为 `OLLAMA_NO_CLOUD=1` 并监听默认的回环端口。启动盒子：
+核心流程由确定性规则运行。需要演示模型建议时，在入场前准备获准的 Ollama、已下载的本地模型和相应许可，在隔离网络中关闭 Ollama 云功能，并确认服务监听本机回环。下面用已下载的 `qwen3:4b` 和端口 11436 举例。
 
 ```bash
-python3 -m fdebox --ollama-model qwen2.5
+# 终端一，使用入场前已下载的模型
+OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11436 ollama serve
+
+# 终端二，在 projects/fde-box 下启动
+python3 -m fdebox --ollama-model qwen3:4b --ollama-port 11436
 ```
 
-工具只会向 `127.0.0.1:11434` 发送合成样本的问题类别和计数，不传原文、身份或字段值。提示仅供人工参考，不进入预检条件、审批或交付文件。服务不可用时继续使用规则复核。Ollama 的设置及模型是否真正运行，由现场人员单独验证。参见 [Ollama 本地运行说明](https://docs.ollama.com/faq)和 [generate API](https://docs.ollama.com/api/generate)。
+`--ollama-port` 默认 11434，地址固定为 `127.0.0.1`。如端口被其他服务或转发占用，可另选回环端口并在两条命令中对应设置。盒子只发送合成样本的问题类别和计数。建议限定为两条可核对的动作，服务不可用或输出不符合格式时，可以继续按规则复核。建议不进入预检条件、审批或交付文件。
+
+真实 Ollama 0.33.0 与 `qwen3:4b` 已完成本机断外网演练。新设备仍应逐台验证模型、运行效率和网络策略。参见 [本机复测结果](docs/verification.md#本机断外网复测)及 [Ollama 本地运行说明](https://docs.ollama.com/faq)。
 
 ## 验证与 CI
 
