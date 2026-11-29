@@ -1,6 +1,7 @@
 """Black-box tests of the built application against isolated SQLite data."""
 
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import queue
@@ -28,9 +29,9 @@ class WorkbenchTests(unittest.TestCase):
         self.db = Path(tmp.name) / "box.sqlite"
         self.start()
 
-    def start(self):
+    def start(self, *options):
         self.proc = subprocess.Popen(
-            [sys.executable, str(ROOT / "dist/fde-box.pyz"), "--port", "0", "--db", str(self.db)],
+            [sys.executable, str(ROOT / "dist/fde-box.pyz"), "--port", "0", "--db", str(self.db), *options],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         self.addCleanup(self.stop, self.proc)
@@ -178,6 +179,34 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(len(result["cases"]), 6)
         revision_id = self.upload(self.load())["id"]
         self.assertEqual(self.api(f"/api/revisions/{revision_id}/suggest", {}), {"status": "disabled"})
+
+    def test_advice_uses_configured_ollama_port(self):
+        requests = []
+
+        class OllamaStub(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, payload["model"], payload["think"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(canonical({"response": '{"actions":["Review the field.","Find the missing approval."]}'}))
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), OllamaStub) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                self.stop(self.proc)
+                self.start("--ollama-model", "test:1", "--ollama-port", str(server.server_port))
+                revision_id = self.upload(self.load("needs-fix"))["id"]
+                result = self.api(f"/api/revisions/{revision_id}/suggest", {})
+                self.assertEqual(result, {"status": "available", "text": "1. Review the field.\n2. Find the missing approval."})
+                self.assertEqual(requests, [("/api/generate", "test:1", False)])
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_simultaneous_imports_and_decisions(self):
         original = self.load()
