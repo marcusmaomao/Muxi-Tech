@@ -161,6 +161,16 @@ SHA-256 只调用 `crypto.subtle.digest`。成功时 `input_sha256` 是 64 位�
 
 网络：源码和生成页面不包含 `fetch(`、XHR、WebSocket、service worker、远程 URL。唯一允许出现的 `http://` 文本是样本里的 `http://evil.example`，它被当作普通字符串。本次浏览器测试在离线模拟下只看到对 `file://` 文档本身的一次请求。
 
+## FM-CB1-P0-QR01 合成事件质量报告
+
+`src/quality-report.js` 导出异步函数 `buildQualityReportFromText(text, options)`。`options` 接收 `filename`、仅严格 `true` 启用的 `acceptTimeAlias`、缺省为空数组的 `declared_required_activities`，以及缺省为 `null` 的 `process_population`。报告固定使用规则版本 `FM-CB1-P0-QR01.v0`、算法版本字面量 `box-w01.1.1`、包版本 `0.1.0` 和权限标记 `synthetic-no-grant`。
+
+该函数只借用现有 `analyzeText` 的整份接受、字段归一化与文件级错误。质量报告自行按六个逻辑字段 `case_id`、`activity`、`timestamp`、`role`、`source`、`evidence` 执行严格分类：任一空值（包含空 `role`）都不进入确定流程；重复只计完全相同签名的后续行。它不使用旧引擎的 `excluded_from_duration` 或 `buildReport` 摘要代替 QR01 口径。
+
+节点保留 1 起算原始提交行号。同刻节点保留但不造边；缺少已声明活动时不补节点，也不建立跨越该缺口的边。`elapsed_ms` 只是绝对时刻间的自然历时，不是人工工时或收益。无流程总体时覆盖率为 `null`；报告始终不声称已重建组织级完整流程，也不补造节点。
+
+输入 UTF-8 字节通过 `crypto.subtle` 计算 SHA-256；`report_id` 是 `qr01-` 加输入哈希前 16 个十六进制字符，不包含时钟字段。构建器在 `src/engine.js` 之后、`src/ui.js` 之前内联该模块；页面加载不会自动分析。这一窄增量不改变时间列、会话许可、撤销、旧回调、内嵌样本名称可见或权属确认契约。
+
 ## 为什么没有引入现成库
 
 CSV、JSONL、日期和界面都写在这个仓库里，运行时依赖是零。没有使用 Papa Parse、D3、React 或其他组件库。原因是最终页面必须在 `file://`、无网络、无安装的条件下打开，而且后面还要替换部件。输入接口是 `analyzeCsvText`、`analyzeJsonlText` 和 `analyzeText`，报告接口仍是 `buildReport` 与 `stringifyReport`。换解析器时应继续通过现有测试向量，而不是在这一步先选定一个重型栈。
