@@ -8,11 +8,7 @@ import { buildHtml } from "../scripts/build-html.mjs";
 import { buildQualityReportFromText } from "../src/quality-report.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const fixtures = path.resolve(
-  root,
-  "../..",
-  "工程准入/FM-CB1-P0-QR01_fixtures",
-);
+const fixtures = path.join(root, "samples", "FM-CB1-P0-QR01_fixtures");
 
 test("quality report matches all nine frozen fixture jobs", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(fixtures, "manifest.json"), "utf8"));

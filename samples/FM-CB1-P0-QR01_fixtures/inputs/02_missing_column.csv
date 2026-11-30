@@ -1,0 +1,2 @@
+id,activity,timestamp,role,source,evidence
+SYN-QR-002,inquiry_received,2026-11-16T09:00:00+08:00,sales,syn_log,SYN-EV-10

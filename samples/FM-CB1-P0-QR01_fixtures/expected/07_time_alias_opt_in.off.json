@@ -1,0 +1,55 @@
+{
+  "report_id": "qr01-b2d5e7e7a67c8540",
+  "rule_version": "FM-CB1-P0-QR01.v0",
+  "algorithm_version": "box-w01.1.1",
+  "package_version": "0.1.0",
+  "permission_version": "synthetic-no-grant",
+  "input": {
+    "filename": "07_time_alias_opt_in.csv",
+    "sha256": "b2d5e7e7a67c8540bb87925307f641956603dc46535a5dd49790355e53d440a3",
+    "kind": "csv",
+    "accept_time_alias": false
+  },
+  "observation_window": null,
+  "counts": {
+    "submitted_row_count": 3,
+    "determined_process_count": 0,
+    "rejected_or_isolated_count": 3,
+    "duplicate_row_count": 0,
+    "file_rejected": true,
+    "submitted_row_denominator": 3,
+    "determined_process_denominator": 3,
+    "rejected_or_isolated_denominator": 3,
+    "duplicate_row_denominator": 3
+  },
+  "missing_fields": {
+    "numerator": null,
+    "denominator": null,
+    "rate": null,
+    "rate_reason": "file_rejected"
+  },
+  "coverage": {
+    "process_population": null,
+    "visible_sample_count": 0,
+    "coverage_rate": null,
+    "coverage_rate_reason": "no_process_population"
+  },
+  "reconstruction": {
+    "cannot_reconstruct_complete_process": true,
+    "workflow_completeness_claim": "not_claimed",
+    "invented_nodes": []
+  },
+  "file_error": {
+    "code": "missing_column",
+    "column": "timestamp",
+    "message": "表头缺少必要列。（timestamp）"
+  },
+  "cases": [],
+  "nodes": [],
+  "edges": [],
+  "elapsed_claim": {
+    "labor_hours": false,
+    "benefit": false,
+    "note": "窗口内时间差若出现在边的 elapsed_ms，仅为自然历时，不是人工工时或收益。"
+  }
+}

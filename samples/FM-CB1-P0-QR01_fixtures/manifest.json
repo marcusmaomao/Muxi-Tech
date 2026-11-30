@@ -1,0 +1,112 @@
+{
+  "rule_version": "FM-CB1-P0-QR01.v0",
+  "jobs": [
+    {
+      "input": "01_positive.csv",
+      "input_sha256": "f0bcaf5f34f86784e17f0aded7d90aa4822cd8272dc88e2f6b83c0b06b0dd367",
+      "accept_time_alias": false,
+      "declared_required_activities": [
+        "inquiry_received",
+        "review_started",
+        "review_completed"
+      ],
+      "process_population": null,
+      "expected": "01_positive.csv.json",
+      "expected_sha256": "f06cfa74923a5eeeebabad1440e2e77f44ec7eeadde39e670f2ec1d184a47dae"
+    },
+    {
+      "input": "01_positive.jsonl",
+      "input_sha256": "1b3c99ea85f31d0a4140ea80f180a43336236df0a253cdff4c097e84a3508835",
+      "accept_time_alias": false,
+      "declared_required_activities": [
+        "inquiry_received",
+        "review_started",
+        "review_completed"
+      ],
+      "process_population": null,
+      "expected": "01_positive.jsonl.json",
+      "expected_sha256": "8f610026cfc89e58fae769cb9efff4af14b6851d19e6c2d6f5221c95bd0bc682"
+    },
+    {
+      "input": "02_missing_column.csv",
+      "input_sha256": "877c8c94f3ce05b2d96508cb59147db7b280c1590a244ad504a3a8c4504cd3d5",
+      "accept_time_alias": false,
+      "declared_required_activities": [],
+      "process_population": null,
+      "expected": "02_missing_column.csv.json",
+      "expected_sha256": "0e8eab0e229f5d90e0f633872061a0f13ffeeebfdc39a86e8bdacb2b9f8c343a"
+    },
+    {
+      "input": "03_empty_critical.csv",
+      "input_sha256": "270f8c809577e427e38cf3d6787fb3f3b65fbb6767a6f72b65e662f893808336",
+      "accept_time_alias": false,
+      "declared_required_activities": [],
+      "process_population": null,
+      "expected": "03_empty_critical.csv.json",
+      "expected_sha256": "7df372798952690471bd2961bcdfa02ecee988aca620f53e7b7a3d64a866573a"
+    },
+    {
+      "input": "04_duplicates.csv",
+      "input_sha256": "7bb68615b3764ccf2cc8a4bf627081b171e06cbac5622ad24244a2bd7c5cdf80",
+      "accept_time_alias": false,
+      "declared_required_activities": [
+        "inquiry_received",
+        "review_started"
+      ],
+      "process_population": null,
+      "expected": "04_duplicates.csv.json",
+      "expected_sha256": "90c17fb8ca60099d551745d6e8b64874a9aa011b94bb24f6a124d985a3a02416"
+    },
+    {
+      "input": "05_simultaneous.csv",
+      "input_sha256": "62b4b1d5af788871abf7426c0d6f14c1d1f4dd9087c1b4428685961d90cea708",
+      "accept_time_alias": false,
+      "declared_required_activities": [
+        "note_a",
+        "note_b"
+      ],
+      "process_population": null,
+      "expected": "05_simultaneous.csv.json",
+      "expected_sha256": "d9d8354317f6794bb8fcd202fa6dcecfa2305912521612d0ff6d277d7e2bf298"
+    },
+    {
+      "input": "06_missing_key_event.csv",
+      "input_sha256": "737846935b64ec966fe29d2c6364dc6386fb2b8e60d17f3686fef9f2e00e034c",
+      "accept_time_alias": false,
+      "declared_required_activities": [
+        "inquiry_received",
+        "review_started",
+        "review_completed"
+      ],
+      "process_population": null,
+      "expected": "06_missing_key_event.csv.json",
+      "expected_sha256": "45283f92f8d8530d48a397c43fedeeb1a591ffd86bc0b739997f6aa662b0da16"
+    },
+    {
+      "input": "07_time_alias_opt_in.csv",
+      "input_sha256": "b2d5e7e7a67c8540bb87925307f641956603dc46535a5dd49790355e53d440a3",
+      "accept_time_alias": true,
+      "declared_required_activities": [
+        "inquiry_received",
+        "review_started",
+        "review_completed"
+      ],
+      "process_population": null,
+      "expected": "07_time_alias_opt_in.on.json",
+      "expected_sha256": "aae290839513679484867b422d462fa32c384ae3863b6d4eae13798470976f86"
+    },
+    {
+      "input": "07_time_alias_opt_in.csv",
+      "input_sha256": "b2d5e7e7a67c8540bb87925307f641956603dc46535a5dd49790355e53d440a3",
+      "accept_time_alias": false,
+      "declared_required_activities": [
+        "inquiry_received",
+        "review_started",
+        "review_completed"
+      ],
+      "process_population": null,
+      "expected": "07_time_alias_opt_in.off.json",
+      "expected_sha256": "488f8f7026b4855292ae2ec9ff93848194eb9bb3c5b3ba67e1759fb17074f91a"
+    }
+  ]
+}

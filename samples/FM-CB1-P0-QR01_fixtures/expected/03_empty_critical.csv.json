@@ -1,0 +1,75 @@
+{
+  "report_id": "qr01-270f8c809577e427",
+  "rule_version": "FM-CB1-P0-QR01.v0",
+  "algorithm_version": "box-w01.1.1",
+  "package_version": "0.1.0",
+  "permission_version": "synthetic-no-grant",
+  "input": {
+    "filename": "03_empty_critical.csv",
+    "sha256": "270f8c809577e427e38cf3d6787fb3f3b65fbb6767a6f72b65e662f893808336",
+    "kind": "csv",
+    "accept_time_alias": false
+  },
+  "observation_window": {
+    "start": "2026-11-16T09:00:00+08:00",
+    "end": "2026-11-16T09:00:00+08:00",
+    "timezone_display": "Asia/Shanghai",
+    "source": "determined_process_timestamps"
+  },
+  "counts": {
+    "submitted_row_count": 4,
+    "determined_process_count": 1,
+    "rejected_or_isolated_count": 3,
+    "duplicate_row_count": 0,
+    "file_rejected": false,
+    "submitted_row_denominator": 4,
+    "determined_process_denominator": 4,
+    "rejected_or_isolated_denominator": 4,
+    "duplicate_row_denominator": 4
+  },
+  "missing_fields": {
+    "numerator": 3,
+    "denominator": 4,
+    "rate": "3/4"
+  },
+  "coverage": {
+    "process_population": null,
+    "visible_sample_count": 3,
+    "coverage_rate": null,
+    "coverage_rate_reason": "no_process_population"
+  },
+  "reconstruction": {
+    "cannot_reconstruct_complete_process": true,
+    "workflow_completeness_claim": "not_claimed",
+    "invented_nodes": []
+  },
+  "file_error": null,
+  "cases": [
+    {
+      "case_id": "SYN-QR-003W",
+      "determined_event_count": 1,
+      "simultaneous_timestamps": false,
+      "missing_declared_activities": [],
+      "reconstruction_status": "cannot_reconstruct_complete_process",
+      "invented_nodes": [],
+      "edges": []
+    }
+  ],
+  "nodes": [
+    {
+      "record_index": 1,
+      "case_id": "SYN-QR-003W",
+      "activity": "inquiry_received",
+      "timestamp": "2026-11-16T09:00:00+08:00",
+      "role": "sales",
+      "source": "syn_log",
+      "evidence": "SYN-EV-30"
+    }
+  ],
+  "edges": [],
+  "elapsed_claim": {
+    "labor_hours": false,
+    "benefit": false,
+    "note": "窗口内时间差若出现在边的 elapsed_ms，仅为自然历时，不是人工工时或收益。"
+  }
+}
