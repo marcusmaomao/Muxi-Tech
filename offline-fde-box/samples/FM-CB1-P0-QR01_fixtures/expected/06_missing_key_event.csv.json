@@ -1,0 +1,86 @@
+{
+  "report_id": "qr01-737846935b64ec96",
+  "rule_version": "FM-CB1-P0-QR01.v0",
+  "algorithm_version": "box-w01.1.1",
+  "package_version": "0.1.0",
+  "permission_version": "synthetic-no-grant",
+  "input": {
+    "filename": "06_missing_key_event.csv",
+    "sha256": "737846935b64ec966fe29d2c6364dc6386fb2b8e60d17f3686fef9f2e00e034c",
+    "kind": "csv",
+    "accept_time_alias": false
+  },
+  "observation_window": {
+    "start": "2026-11-16T09:00:00+08:00",
+    "end": "2026-11-16T13:40:00+08:00",
+    "timezone_display": "Asia/Shanghai",
+    "source": "determined_process_timestamps"
+  },
+  "counts": {
+    "submitted_row_count": 2,
+    "determined_process_count": 2,
+    "rejected_or_isolated_count": 0,
+    "duplicate_row_count": 0,
+    "file_rejected": false,
+    "submitted_row_denominator": 2,
+    "determined_process_denominator": 2,
+    "rejected_or_isolated_denominator": 2,
+    "duplicate_row_denominator": 2
+  },
+  "missing_fields": {
+    "numerator": 0,
+    "denominator": 2,
+    "rate": "0/2"
+  },
+  "coverage": {
+    "process_population": null,
+    "visible_sample_count": 1,
+    "coverage_rate": null,
+    "coverage_rate_reason": "no_process_population"
+  },
+  "reconstruction": {
+    "cannot_reconstruct_complete_process": true,
+    "workflow_completeness_claim": "not_claimed",
+    "invented_nodes": []
+  },
+  "file_error": null,
+  "cases": [
+    {
+      "case_id": "SYN-QR-006",
+      "determined_event_count": 2,
+      "simultaneous_timestamps": false,
+      "missing_declared_activities": [
+        "review_started"
+      ],
+      "reconstruction_status": "cannot_reconstruct_complete_process",
+      "invented_nodes": [],
+      "edges": []
+    }
+  ],
+  "nodes": [
+    {
+      "record_index": 1,
+      "case_id": "SYN-QR-006",
+      "activity": "inquiry_received",
+      "timestamp": "2026-11-16T09:00:00+08:00",
+      "role": "sales",
+      "source": "syn_log",
+      "evidence": "SYN-EV-60"
+    },
+    {
+      "record_index": 2,
+      "case_id": "SYN-QR-006",
+      "activity": "review_completed",
+      "timestamp": "2026-11-16T13:40:00+08:00",
+      "role": "reviewer",
+      "source": "syn_log",
+      "evidence": "SYN-EV-62"
+    }
+  ],
+  "edges": [],
+  "elapsed_claim": {
+    "labor_hours": false,
+    "benefit": false,
+    "note": "窗口内时间差若出现在边的 elapsed_ms，仅为自然历时，不是人工工时或收益。"
+  }
+}
