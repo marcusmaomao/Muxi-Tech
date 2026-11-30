@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ui from "../src/ui.js";
 import { analyzeCsvText } from "../src/engine.js";
+import { buildQualityReportFromText } from "../src/quality-report.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sampleCsv = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
@@ -452,4 +453,53 @@ test("new import disables old exports and stale success or failure cannot restor
     proposal_nodes: 0,
     has_progress: false,
   });
+});
+
+test("successful authorized import renders the matching quality report and clearing removes it", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const filename = "alias-events.csv";
+  const csv = "case_id,activity,time,role,source,evidence_id\nC,inquiry_received,2026-01-01T00:00:00Z,r,s,E\n";
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  get(doc, "accept-time-alias").checked = true;
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "quality report import analysis");
+
+  const expected = await buildQualityReportFromText(csv, {
+    filename,
+    acceptTimeAlias: true,
+  });
+  const results = get(doc, "results");
+  const qualityReport = get(doc, "quality-report");
+  assert.equal(results.hidden, false);
+  assert.equal(results.querySelector("#quality-report"), qualityReport);
+  assert.equal(qualityReport.parentNode, results);
+  assert.equal(qualityReport.querySelector("h2").textContent, "质量报告");
+  const rendered = qualityReport.querySelector("pre").textContent;
+  assert.equal(rendered, [
+    ["report_id", expected.report_id],
+    ["input.filename", expected.input.filename],
+    ["input.accept_time_alias", expected.input.accept_time_alias],
+    ["counts.submitted_row_count", expected.counts.submitted_row_count],
+    ["counts.determined_process_count", expected.counts.determined_process_count],
+    ["counts.rejected_or_isolated_count", expected.counts.rejected_or_isolated_count],
+    ["counts.file_rejected", expected.counts.file_rejected],
+    ["missing_fields.rate", expected.missing_fields.rate],
+    ["coverage.coverage_rate", expected.coverage.coverage_rate],
+    ["coverage.coverage_rate_reason", expected.coverage.coverage_rate_reason],
+    ["reconstruction.cannot_reconstruct_complete_process", expected.reconstruction.cannot_reconstruct_complete_process],
+    ["reconstruction.workflow_completeness_claim", expected.reconstruction.workflow_completeness_claim],
+    ["elapsed_claim.labor_hours", expected.elapsed_claim.labor_hours],
+    ["elapsed_claim.benefit", expected.elapsed_claim.benefit],
+  ].map(([key, value]) => `${key}: ${String(value)}`).join("\n"));
+  assert.equal(get(doc, "report-preview").hidden, true);
+  assert.equal(get(doc, "report-preview").textContent, "");
+
+  get(doc, "clear-session").dispatch("click");
+  assert.equal(results.hidden, true);
+  assert.equal(qualityReport.children.length, 0);
+  assert.equal(qualityReport.querySelector("pre"), null);
 });

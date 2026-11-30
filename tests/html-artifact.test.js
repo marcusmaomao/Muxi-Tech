@@ -163,3 +163,15 @@ test("source files do not call the network, persist session grants, or interpola
     for (const token of banned) assert.equal(text.includes(token), false, `${file} contains ${token}`);
   }
 });
+
+test("UI source wires the quality report builder to the current successful import", () => {
+  const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.match(source, /import \{ buildQualityReportFromText \} from "\.\/quality-report\.js";/);
+  assert.match(source, /await buildQualityReportFromText\(loaded\.text, \{\s*filename: loaded\.filename,\s*acceptTimeAlias: Boolean\(acceptTimeAliasOption\),\s*\}\);/);
+  assert.match(source, /await buildQualityReportFromText[\s\S]*if \(!importIsCurrent\(token, grantId, filename\)\) return;/);
+  assert.match(source, /id: "quality-report"/);
+
+  const html = buildHtml();
+  assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.match(html, /h\("h2", \{ text: "质量报告" \}\)/);
+});

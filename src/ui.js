@@ -17,6 +17,7 @@ import {
   serializeEventsCsv,
   stringifyReport,
 } from "./engine.js";
+import { buildQualityReportFromText } from "./quality-report.js";
 
 export const SESSION_GRANT_ERRORS = Object.freeze({
   missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
@@ -103,6 +104,7 @@ export function mountEvidenceBox(doc, env) {
     contentReadCount: 0,
     pending: null,
     analysis: null,
+    qualityReport: null,
     meta: null,
     sha: null,
     highlight: new Set(),
@@ -268,6 +270,7 @@ export function mountEvidenceBox(doc, env) {
   const exportCsv = h("button", { id: "export-csv", class: "secondary", type: "button", text: "下载消毒后的 CSV", disabled: "disabled" });
   const shaStatus = h("p", { id: "sha256-status", class: "mono", text: "尚未计算。" });
   const inputKind = h("p", { id: "input-kind", text: "尚未载入。" });
+  const qualityReport = h("section", { id: "quality-report", class: "wrap section" });
   const reportPreview = h("pre", { id: "report-preview", class: "mono" });
   reportPreview.hidden = true;
 
@@ -297,6 +300,7 @@ export function mountEvidenceBox(doc, env) {
       bottleneck,
     ]),
     h("div", { class: "wrap" }, [theater]),
+    qualityReport,
     h("section", { class: "wrap section" }, [
       h("p", { class: "index", text: "06  导出" }),
       h("h2", { text: "报告留在本机" }),
@@ -466,7 +470,16 @@ export function mountEvidenceBox(doc, env) {
         }));
       const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
       if (!importIsCurrent(token, grantId, filename)) return;
+      let importedQualityReport = null;
+      if (analysis.ok) {
+        importedQualityReport = await buildQualityReportFromText(loaded.text, {
+          filename: loaded.filename,
+          acceptTimeAlias: Boolean(acceptTimeAliasOption),
+        });
+        if (!importIsCurrent(token, grantId, filename)) return;
+      }
       state.analysis = analysis;
+      state.qualityReport = importedQualityReport;
       state.sha = sha;
       state.meta = {
         filename: loaded.filename,
@@ -622,7 +635,32 @@ export function mountEvidenceBox(doc, env) {
     buildObserved();
     buildProposal();
     updatePlaybackLabels();
+    renderQualityReport();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+  }
+
+  function renderQualityReport() {
+    const report = state.qualityReport;
+    const fields = [
+      ["report_id", report.report_id],
+      ["input.filename", report.input.filename],
+      ["input.accept_time_alias", report.input.accept_time_alias],
+      ["counts.submitted_row_count", report.counts.submitted_row_count],
+      ["counts.determined_process_count", report.counts.determined_process_count],
+      ["counts.rejected_or_isolated_count", report.counts.rejected_or_isolated_count],
+      ["counts.file_rejected", report.counts.file_rejected],
+      ["missing_fields.rate", report.missing_fields.rate],
+      ["coverage.coverage_rate", report.coverage.coverage_rate],
+      ["coverage.coverage_rate_reason", report.coverage.coverage_rate_reason],
+      ["reconstruction.cannot_reconstruct_complete_process", report.reconstruction.cannot_reconstruct_complete_process],
+      ["reconstruction.workflow_completeness_claim", report.reconstruction.workflow_completeness_claim],
+      ["elapsed_claim.labor_hours", report.elapsed_claim.labor_hours],
+      ["elapsed_claim.benefit", report.elapsed_claim.benefit],
+    ];
+    qualityReport.replaceChildren(
+      h("h2", { text: "质量报告" }),
+      h("pre", { class: "mono", text: fields.map(([key, value]) => `${key}: ${String(value)}`).join("\n") }),
+    );
   }
 
   function renderSummary() {
@@ -1069,6 +1107,7 @@ export function mountEvidenceBox(doc, env) {
     if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
     state.lastUrl = null;
     state.analysis = null;
+    state.qualityReport = null;
     state.meta = null;
     state.sha = null;
     state.highlight = new Set();
@@ -1082,6 +1121,7 @@ export function mountEvidenceBox(doc, env) {
     proposalStage.replaceChildren();
     tbody.replaceChildren();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+    qualityReport.replaceChildren();
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;
