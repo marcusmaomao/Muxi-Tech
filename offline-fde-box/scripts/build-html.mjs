@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function stripModule(source) {
-  return source.replace(/^import\s[\s\S]*?;\r?\n/gm, "").replace(/^export\s+/gm, "");
+  return source
+    .replace(/^import\s[\s\S]*?;\r?\n/gm, "")
+    .replace(/^export\s+\{[^}]+\}\s+from\s+[^;]+;\r?\n/gm, "")
+    .replace(/^export\s+/gm, "");
 }
 
 function embedJsString(value) {
@@ -26,6 +29,8 @@ export function buildHtml() {
   const controlledExport = stripModule(fs.readFileSync(path.join(root, "src/controlled-export.js"), "utf8"));
   const columnMapping = stripModule(fs.readFileSync(path.join(root, "src/column-mapping.js"), "utf8"));
   const quoteDraft = stripModule(fs.readFileSync(path.join(root, "src/quote-draft.js"), "utf8"));
+  const sessionGrant = stripModule(fs.readFileSync(path.join(root, "src/session-grant.js"), "utf8"));
+  const formatIngest = stripModule(fs.readFileSync(path.join(root, "src/format-ingest.js"), "utf8"));
   const ui = stripModule(fs.readFileSync(path.join(root, "src/ui.js"), "utf8"));
   const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
   const sample = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
@@ -38,6 +43,8 @@ ${recommendationCards}
 ${controlledExport}
 ${columnMapping}
 ${quoteDraft}
+${sessionGrant}
+${formatIngest}
 ${ui}
 const FDE_EMBEDDED_SAMPLE_CSV = ${embedJsString(sample)};
 const FDE_EMBEDDED_SAMPLE_NAME = "synthetic-quotation-events.csv";

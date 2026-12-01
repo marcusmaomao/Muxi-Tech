@@ -24,75 +24,10 @@ import { buildRecommendationCardsFromReport } from "./recommendation-cards.js";
 import { buildControlledExportFromReport } from "./controlled-export.js";
 import { applyColumnMapping } from "./column-mapping.js";
 import { buildQuoteDraft, createPrdSyntheticQuoteInput } from "./quote-draft.js";
+import { SESSION_GRANT_ERRORS, createSessionGrantGate, sha256HexBytes } from "./session-grant.js";
+import { ingestLocalFile } from "./format-ingest.js";
 
-export const SESSION_GRANT_ERRORS = Object.freeze({
-  missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
-  empty_grant_list: "允许名单为空，不能启用。",
-  file_not_on_grant_list: "所选文件不在当前会话允许名单中。",
-  session_grant_revoked: "会话文件范围许可已撤销，不能再读取。",
-  active_grant_locked: "已启用的会话文件范围许可名单不可修改。",
-});
-
-function grantError(code) {
-  return { ok: false, error: { code, message: SESSION_GRANT_ERRORS[code] } };
-}
-
-export function parseSessionGrantNames(text) {
-  return [...new Set(String(text || "").split(/\r?\n/).map((name) => name.trim()).filter(Boolean))];
-}
-
-export function createSessionGrantGate(options = {}) {
-  const now = typeof options.now === "function" ? options.now : () => new Date().toISOString();
-  let sequence = 0;
-  let grant = null;
-
-  const copyGrant = () => (grant ? { ...grant, allowed_names: [...grant.allowed_names] } : null);
-  const success = () => ({ ok: true, grant: copyGrant() });
-
-  return Object.freeze({
-    snapshot: copyGrant,
-    enable(text) {
-      if (grant?.status === "active") return grantError("active_grant_locked");
-      if (grant?.status === "revoked") return grantError("session_grant_revoked");
-      const allowedNames = parseSessionGrantNames(text);
-      if (!allowedNames.length) return grantError("empty_grant_list");
-      grant = {
-        grant_id: `session-${++sequence}`,
-        allowed_names: allowedNames,
-        status: "active",
-        issued_at: now(),
-        revoked_at: null,
-      };
-      return success();
-    },
-    updateAllowedNames() {
-      if (grant?.status === "active") return grantError("active_grant_locked");
-      if (grant?.status === "revoked") return grantError("session_grant_revoked");
-      return grantError("missing_session_grant");
-    },
-    checkName(name) {
-      if (!grant) return grantError("missing_session_grant");
-      if (grant.status === "revoked") return grantError("session_grant_revoked");
-      const candidate = String(name || "");
-      const allowed = !candidate.includes("/")
-        && !candidate.includes("\\")
-        && grant.allowed_names.some((entry) => (
-          !entry.includes("/") && !entry.includes("\\") && entry === candidate
-        ));
-      return allowed ? success() : grantError("file_not_on_grant_list");
-    },
-    revoke() {
-      if (!grant) return grantError("missing_session_grant");
-      if (grant.status === "revoked") return grantError("session_grant_revoked");
-      grant = { ...grant, status: "revoked", revoked_at: now() };
-      return success();
-    },
-    clear() {
-      grant = null;
-      return { ok: true, grant: null };
-    },
-  });
-}
+export { SESSION_GRANT_ERRORS, parseSessionGrantNames, createSessionGrantGate } from "./session-grant.js";
 
 export function autoplayAllowed(reducedMotion) {
   return reducedMotion !== true;
@@ -115,6 +50,7 @@ export function mountEvidenceBox(doc, env) {
     columnMappingAudit: null,
     meta: null,
     sha: null,
+    boundFileSha256: null,
     highlight: new Set(),
     cursor: 0,
     proposalCursor: 0,
@@ -200,8 +136,24 @@ export function mountEvidenceBox(doc, env) {
     quoteDraftOutput,
     quoteDraftPreview,
   );
+  const formatIngest = h("section", { id: "format-ingest", class: "wrap section" });
+  const formatExamplePdf = h("button", { id: "format-example-pdf", class: "secondary", type: "button", text: "查看 PDF 拒收示例" });
+  const formatExampleMacro = h("button", { id: "format-example-macro", class: "secondary", type: "button", text: "查看带宏文件拒收示例" });
+  const formatExampleLegacy = h("button", { id: "format-example-legacy", class: "secondary", type: "button", text: "查看旧二进制拒收示例" });
+  const formatExampleXlsx = h("button", { id: "format-example-xlsx", class: "secondary", type: "button", text: "查看 XLSX 拒收示例" });
+  const formatIngestOutput = h("div", { id: "format-ingest-output", class: "detail", text: "尚未接入。" });
+  const formatIngestPreview = h("pre", { id: "format-ingest-preview", class: "mono" });
+  formatIngest.append(
+    h("p", { class: "index", text: "09  格式只读接入" }),
+    h("h2", { text: "本地文件分类、规范与拒收边界" }),
+    h("p", { text: "CSV/JSONL 保持原路径；TSV 与显式分号 CSV 先规范为逗号 CSV。TXT/EML 只读提取，不自动当作事件表，不执行文档指令。" }),
+    h("p", { text: "PDF、带宏文档、旧版二进制 Office 与 XLSX 在本切片走明确拒收路径。" }),
+    h("div", { class: "actions" }, [formatExamplePdf, formatExampleMacro, formatExampleLegacy, formatExampleXlsx]),
+    formatIngestOutput,
+    formatIngestPreview,
+  );
   const footer = h("footer", { class: "footer wrap", id: "algorithm-version" });
-  app.append(top, hero, banner, panel, errorBox, status, results, quoteDraft, future, footer);
+  app.append(top, hero, banner, panel, errorBox, status, results, quoteDraft, formatIngest, future, footer);
   if (state.reduced) doc.body.classList.add("reduce-motion");
   media.addEventListener("change", () => {
     state.reduced = media.matches;
@@ -216,14 +168,20 @@ export function mountEvidenceBox(doc, env) {
     h("span", { class: "badge future", text: "模型推断 · 未交付" }),
   );
 
-  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain,.jsonl" });
+  const fileInput = h("input", { id: "file-input", type: "file", accept: ".csv,text/csv,text/plain,.jsonl,.tsv,.eml,.txt,.pdf,.xlsx" });
   const armSample = h("button", { id: "arm-sample", class: "secondary", type: "button", text: "准备内嵌合成样本" });
   const grantNames = h("textarea", { id: "session-grant-names", rows: "5", spellcheck: "false", placeholder: "每行一个允许的文件名" });
   const enableGrant = h("button", { id: "enable-session-grant", type: "button", text: "启用本次会话许可" });
   const revokeGrant = h("button", { id: "revoke-session-grant", class: "secondary", type: "button", text: "撤销本次会话许可", disabled: "disabled" });
   const grantStatus = h("p", { id: "session-grant-status", class: "mono", text: "grant_id：—；状态：无许可" });
+  const explicitFileMode = h("input", { id: "explicit-file-mode", type: "checkbox" });
+  const grantPurpose = h("input", { id: "grant-purpose", type: "text", spellcheck: "false", placeholder: "显式授权用途" });
+  const grantValidFrom = h("input", { id: "grant-valid-from", type: "text", spellcheck: "false", placeholder: "valid_from（ISO 瞬间）" });
+  const grantExpiresAt = h("input", { id: "grant-expires-at", type: "text", spellcheck: "false", placeholder: "expires_at（ISO 瞬间）" });
+  const grantFileSha256 = h("input", { id: "grant-file-sha256", type: "text", spellcheck: "false", placeholder: "64 位小写十六进制 SHA-256" });
   const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
   const acceptTimeAlias = h("input", { id: "accept-time-alias", type: "checkbox" });
+  const acceptSemicolonCsv = h("input", { id: "accept-semicolon-csv", type: "checkbox" });
   const declaredActivitiesInput = h("input", {
     id: "declared-required-activities",
     type: "text",
@@ -258,6 +216,14 @@ export function mountEvidenceBox(doc, env) {
       h("h3", { text: "本次页面会话的文件范围许可" }),
       h("p", { text: "按行填写允许的文件名。许可只在本页面内存中；撤销不等于物理清除，已下载文件无法收回。" }),
       grantNames,
+      h("label", { class: "check" }, [explicitFileMode, h("span", { text: "显式本地文件授权模式（默认关闭）" })]),
+      h("p", { text: "默认模式是页面会话合成演示许可，不是数据责任人签认的授权台账。" }),
+      h("div", { class: "grid-2" }, [
+        h("label", {}, [h("span", { text: "purpose" }), grantPurpose]),
+        h("label", {}, [h("span", { text: "file_sha256" }), grantFileSha256]),
+        h("label", {}, [h("span", { text: "valid_from" }), grantValidFrom]),
+        h("label", {}, [h("span", { text: "expires_at" }), grantExpiresAt]),
+      ]),
       h("div", { class: "actions" }, [enableGrant, revokeGrant]),
       grantStatus,
     ]),
@@ -273,6 +239,7 @@ export function mountEvidenceBox(doc, env) {
       h("p", { text: "不填时原文直通；填写时只使用明确映射的六个标准字段，不猜测列名。" }),
     ]),
     h("label", { class: "check" }, [acceptTimeAlias, h("span", { text: "将输入列 time 映射为 timestamp（默认关闭）" })]),
+    h("label", { class: "check" }, [acceptSemicolonCsv, h("span", { text: "分号分隔 CSV（默认关闭）" })]),
     h("label", { class: "check" }, [checkbox, h("span", { text: "我有权在这一次导入中使用所选内容。确认只留在当前页面内存里；清除后，或下一次导入前，都要重新确认。" })]),
     h("div", { class: "actions" }, [importButton, clearButton]),
   );
@@ -431,12 +398,17 @@ export function mountEvidenceBox(doc, env) {
     grantNames.disabled = active;
     enableGrant.disabled = active;
     revokeGrant.disabled = !active;
+    explicitFileMode.disabled = active;
+    grantPurpose.disabled = active;
+    grantValidFrom.disabled = active;
+    grantExpiresAt.disabled = active;
+    grantFileSha256.disabled = active;
     if (!grant) {
       grantStatus.textContent = "grant_id：—；状态：无许可";
       return;
     }
     const revoked = grant.revoked_at ? `；revoked_at：${grant.revoked_at}` : "";
-    grantStatus.textContent = `grant_id：${grant.grant_id}；状态：${grant.status}；issued_at：${grant.issued_at}${revoked}`;
+    grantStatus.textContent = `grant_id：${grant.grant_id}；状态：${grant.status}；purpose：${grant.purpose}；source_mode：${grant.source_mode}；expires_at：${grant.expires_at ?? "null"}；revoked：${grant.revoked}；issued_at：${grant.issued_at}${revoked}；hash_api：pure-js-sha256`;
   }
 
   function showGrantFailure(result) {
@@ -445,7 +417,15 @@ export function mountEvidenceBox(doc, env) {
   }
 
   function onEnableGrant() {
-    const result = grantGate.enable(grantNames.value);
+    const result = explicitFileMode.checked
+      ? grantGate.enable(grantNames.value, {
+        source_mode: "explicit_file",
+        purpose: grantPurpose.value,
+        valid_from: grantValidFrom.value,
+        expires_at: grantExpiresAt.value,
+        file_sha256: grantFileSha256.value,
+      })
+      : grantGate.enable(grantNames.value);
     if (!result.ok) showGrantFailure(result);
     else {
       errorBox.textContent = "";
@@ -524,6 +504,22 @@ export function mountEvidenceBox(doc, env) {
   });
   quoteDraftPrdSample.addEventListener("click", renderPrdQuoteDraft);
   quoteDraftBlockExamples.addEventListener("click", renderQuoteDraftBlockExamples);
+  formatExamplePdf.addEventListener("click", () => renderFormatIngest(ingestLocalFile({
+    filename: "example.pdf",
+    bytes: new TextEncoder().encode("%PDF-1.7"),
+  })));
+  formatExampleMacro.addEventListener("click", () => renderFormatIngest(ingestLocalFile({
+    filename: "example.xlsm",
+    bytes: new TextEncoder().encode("vbaProject.bin"),
+  })));
+  formatExampleLegacy.addEventListener("click", () => renderFormatIngest(ingestLocalFile({
+    filename: "example.xls",
+    bytes: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+  })));
+  formatExampleXlsx.addEventListener("click", () => renderFormatIngest(ingestLocalFile({
+    filename: "example.xlsx",
+    bytes: new TextEncoder().encode("workbook"),
+  })));
 
   function renderPrdQuoteDraft() {
     const result = buildQuoteDraft(createPrdSyntheticQuoteInput());
@@ -589,6 +585,46 @@ export function mountEvidenceBox(doc, env) {
     quoteDraftPreview.textContent = "";
   }
 
+  function renderFormatIngest(result) {
+    const nodes = [h("p", { text: result.message })];
+    if (result.extracted?.kind === "txt") {
+      nodes.push(h("pre", { class: "mono", text: result.extracted.text }));
+    }
+    if (result.extracted?.kind === "eml") {
+      nodes.push(
+        h("p", { class: "mono", text: `From: ${result.extracted.headers.from}` }),
+        h("p", { class: "mono", text: `To: ${result.extracted.headers.to}` }),
+        h("p", { class: "mono", text: `Subject: ${result.extracted.headers.subject}` }),
+        h("p", { class: "mono", text: `Date: ${result.extracted.headers.date}` }),
+        h("pre", { class: "mono", text: result.extracted.text }),
+        ...result.extracted.notes.map((note) => h("p", { text: note })),
+      );
+    }
+    if (result.injection_flags.length) {
+      nodes.push(h("p", {
+        class: "proposal-note",
+        text: `只读警示：检出不可信指令模式（${result.injection_flags.join(", ")}）；未执行，也未更改授权。`,
+      }));
+    }
+    formatIngestOutput.replaceChildren(...nodes);
+    formatIngestPreview.textContent = JSON.stringify({
+      accepted: result.accepted,
+      rejected: result.rejected,
+      format: result.format,
+      reason_code: result.reason_code,
+      file_sha256: result.file_sha256,
+      hash_api: result.hash_api,
+      bom: result.bom,
+      injection_flags: result.injection_flags,
+    }, null, 2);
+  }
+
+  function resetFormatIngestOutput() {
+    formatIngestOutput.replaceChildren();
+    formatIngestOutput.textContent = "尚未接入。";
+    formatIngestPreview.textContent = "";
+  }
+
   function showFailure(error) {
     errorBox.textContent = error && error.message ? String(error.message) : "读取失败。";
     setStatus("读取失败。");
@@ -651,6 +687,7 @@ export function mountEvidenceBox(doc, env) {
   async function onImport() {
     if (!checkbox.checked || !state.pending) return;
     const acceptTimeAliasOption = acceptTimeAlias.checked === true;
+    const acceptSemicolonOption = acceptSemicolonCsv.checked === true;
     const pending = state.pending;
     const filename = pending.type === "sample" ? env.sampleName : pending.file.name;
     invalidateCurrentRead();
@@ -673,23 +710,91 @@ export function mountEvidenceBox(doc, env) {
     try {
       const loaded = await loadPending(pending, token, grantId);
       if (!loaded || !importIsCurrent(token, grantId, filename)) return;
+      if (!loaded.bytes) {
+        const unread = {
+          accepted: false,
+          rejected: true,
+          format: "unknown",
+          reason_code: "file_too_large",
+          message: `文件超过 ${LIMITS.maxFileBytes} 字节上限，已拒收且未读取文件体。`,
+          file_sha256: null,
+          hash_api: "pure-js-sha256",
+          normalized_text: null,
+          extracted: null,
+          injection_flags: [],
+          bom: false,
+        };
+        renderFormatIngest(unread);
+        errorBox.textContent = unread.message;
+        checkbox.checked = false;
+        syncImportButton();
+        setStatus("导入被拒绝。");
+        return;
+      }
+      let boundHash;
+      try {
+        boundHash = sha256HexBytes(loaded.bytes);
+      } catch {
+        showGrantFailure({
+          ok: false,
+          error: { code: "file_sha256_unavailable", message: SESSION_GRANT_ERRORS.file_sha256_unavailable },
+        });
+        return;
+      }
+      state.boundFileSha256 = boundHash;
+      const currentGrant = grantGate.snapshot();
+      const accessCheck = grantGate.checkAccess({
+        name: filename,
+        purpose: currentGrant?.purpose,
+        file_sha256: boundHash,
+      });
+      if (!accessCheck.ok) {
+        showGrantFailure(accessCheck);
+        return;
+      }
+      const ingested = ingestLocalFile({
+        filename: loaded.filename,
+        bytes: loaded.bytes,
+        options: { acceptSemicolonCsv: acceptSemicolonOption },
+      });
+      renderFormatIngest(ingested);
+      if (!ingested.accepted) {
+        clearResultsDom();
+        results.hidden = true;
+        errorBox.textContent = ingested.message;
+        checkbox.checked = false;
+        syncImportButton();
+        setStatus("格式只读接入已拒收该文件。");
+        return;
+      }
+      if (ingested.extracted) {
+        clearResultsDom();
+        results.hidden = true;
+        errorBox.textContent = "";
+        checkbox.checked = false;
+        syncImportButton();
+        setStatus(ingested.injection_flags.length
+          ? "文本已只读提取，不可信指令已标记且未执行。"
+          : "文本已只读提取，未当作事件表分析。");
+        return;
+      }
+      loaded.text = ingested.normalized_text;
+      loaded.bom = ingested.bom;
       let mappingResult = {
         ok: true,
         text: loaded.text,
         mapping_applied: false,
         mapping_audit: null,
       };
-      if (!loaded.early) {
-        mappingResult = applyColumnMapping(loaded.text, importConfiguration.mapping, {
-          filename: loaded.filename,
-        });
-        if (!mappingResult.ok) {
-          rejectConfiguredImport(mappingResult.code, mappingResult.message);
-          return;
-        }
+      mappingResult = applyColumnMapping(loaded.text, importConfiguration.mapping, {
+        filename: loaded.filename,
+      });
+      if (!mappingResult.ok) {
+        rejectConfiguredImport(mappingResult.code, mappingResult.message);
+        return;
       }
       const textForAnalysis = mappingResult.text;
-      const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
+      const analysis = loaded.inputKind === "embedded_sample"
         ? analyzeCsvText(textForAnalysis, {
           byteLength: loaded.byteLength,
           acceptTimeAlias: acceptTimeAliasOption,
@@ -699,7 +804,7 @@ export function mountEvidenceBox(doc, env) {
           filename: loaded.filename,
           bomAlreadyRemoved: loaded.bom,
           acceptTimeAlias: acceptTimeAliasOption,
-        }));
+        });
       const sha = loaded.shaOverride || await digestSha256(loaded.bytes);
       if (!importIsCurrent(token, grantId, filename)) return;
       let importedQualityReport = null;
@@ -738,10 +843,15 @@ export function mountEvidenceBox(doc, env) {
 
   function importIsCurrent(token, grantId, filename) {
     const grant = grantGate.snapshot();
-    return token === state.token
-      && grant?.status === "active"
-      && grant.grant_id === grantId
-      && grantGate.checkName(filename).ok;
+    if (token !== state.token || !grant || grant.status !== "active" || grant.grant_id !== grantId) return false;
+    if (grant.source_mode === "explicit_file" && state.boundFileSha256) {
+      return grantGate.checkAccess({
+        name: filename,
+        purpose: grant.purpose,
+        file_sha256: state.boundFileSha256,
+      }).ok;
+    }
+    return grantGate.checkName(filename).ok;
   }
 
   function recordContentRead() {
@@ -1103,6 +1213,25 @@ export function mountEvidenceBox(doc, env) {
   }
 
   function renderControlledExport() {
+    const grant = grantGate.snapshot();
+    const access = grantGate.checkAccess({
+      name: state.meta?.filename,
+      purpose: grant?.purpose,
+      file_sha256: state.boundFileSha256,
+    });
+    if (!access.ok) {
+      controlledExportStatus.replaceChildren(h("p", { text: `授权门禁阻断：${access.error.message}` }));
+      controlledExportPreview.textContent = "";
+      controlledExportGate.replaceChildren(h("p", { text: "未渲染受控导出放行态。" }));
+      controlledExport.replaceChildren(
+        h("p", { class: "index", text: "07  受控导出" }),
+        h("h2", { text: "脱敏候选包与审批门禁" }),
+        controlledExportStatus,
+        controlledExportPreview,
+        controlledExportGate,
+      );
+      return;
+    }
     const controlled = buildControlledExportFromReport(state.qualityReport, {
       policy: {
         export_allowed: false,
@@ -1744,8 +1873,10 @@ export function mountEvidenceBox(doc, env) {
     state.columnMappingAudit = null;
     state.meta = null;
     state.sha = null;
+    state.boundFileSha256 = null;
     clearResultsDom();
     resetQuoteDraftOutput();
+    resetFormatIngestOutput();
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;
@@ -1760,6 +1891,12 @@ export function mountEvidenceBox(doc, env) {
     grantNames.value = "";
     checkbox.checked = false;
     acceptTimeAlias.checked = false;
+    acceptSemicolonCsv.checked = false;
+    explicitFileMode.checked = false;
+    grantPurpose.value = "";
+    grantValidFrom.value = "";
+    grantExpiresAt.value = "";
+    grantFileSha256.value = "";
     declaredActivitiesInput.value = "";
     processTotalInput.value = "";
     columnMappingJson.value = "";
@@ -1791,6 +1928,7 @@ export function mountEvidenceBox(doc, env) {
         analysis: state.analysis,
         has_meta: Boolean(state.meta),
         has_sha: Boolean(state.sha),
+        bound_file_sha256: state.boundFileSha256,
         derived_references: {
           observed_nodes: state.observedNodes.length,
           proposal_nodes: state.proposalNodes.length,
