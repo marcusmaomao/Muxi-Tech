@@ -75,7 +75,7 @@ test("the HTML script is the same engine and does not analyze on load", () => {
 
 test("the built HTML exposes JSONL dispatch and offers JSONL file selection", () => {
   const html = buildHtml();
-  assert.match(html, /accept: "\.csv,text\/csv,text\/plain,\.jsonl"/);
+  assert.match(html, /accept: "\.csv,text\/csv,text\/plain,\.jsonl,\.tsv,\.eml,\.txt,\.pdf,\.xlsx"/);
   assert.match(html, /bomAlreadyRemoved: loaded\.bom/);
   const start = html.indexOf("<script>") + "<script>".length;
   const end = html.indexOf("</script>");
@@ -134,17 +134,26 @@ test("the built HTML includes the in-memory session grant gate and explicit revo
   assert.match(html, /empty_grant_list: "允许名单为空，不能启用。"/);
   assert.match(html, /file_not_on_grant_list: "所选文件不在当前会话允许名单中。"/);
   assert.match(html, /session_grant_revoked: "会话文件范围许可已撤销，不能再读取。"/);
+  assert.match(html, /active_grant_locked: "已启用的会话文件范围许可名单不可修改。"/);
   assert.doesNotMatch(html, /已获数据责任人授权/);
-  const grantParser = html.slice(
-    html.indexOf("function parseSessionGrantNames"),
-    html.indexOf("function createSessionGrantGate"),
+  const sessionGrantSource = fs.readFileSync(path.join(root, "src/session-grant.js"), "utf8");
+  const grantParser = sessionGrantSource.slice(
+    sessionGrantSource.indexOf("function parseSessionGrantNames"),
+    sessionGrantSource.indexOf("function createSessionGrantGate"),
   );
-  const grantGate = html.slice(
-    html.indexOf("function createSessionGrantGate"),
-    html.indexOf("function autoplayAllowed"),
-  );
+  const grantGate = sessionGrantSource.slice(sessionGrantSource.indexOf("function createSessionGrantGate"));
   assert.doesNotMatch(grantParser, /expires_at/);
-  assert.doesNotMatch(grantGate, /expires_at/);
+  assert.match(grantGate, /expires_at/);
+  assert.match(html.slice(
+    html.indexOf("function createSessionGrantGate"),
+    html.indexOf("function formatBase"),
+  ), /expires_at/);
+  const quoteDraftSource = fs.readFileSync(path.join(root, "src/quote-draft.js"), "utf8");
+  assert.doesNotMatch(quoteDraftSource, /expires_at/);
+  assert.doesNotMatch(html.slice(
+    html.indexOf("const QD_DEFAULT_APPROVAL"),
+    html.indexOf("const SESSION_GRANT_ERRORS"),
+  ), /expires_at/);
   assert.doesNotMatch(html, /document\.cookie/);
 });
 
@@ -176,6 +185,8 @@ test("source files do not call the network, persist session grants, or interpola
     "src/controlled-export.js",
     "src/column-mapping.js",
     "src/quote-draft.js",
+    "src/session-grant.js",
+    "src/format-ingest.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
@@ -271,7 +282,7 @@ test("UI source and artifact wire the independent deterministic quote draft sect
   const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
   assert.match(source, /import \{ buildQuoteDraft, createPrdSyntheticQuoteInput \} from "\.\/quote-draft\.js";/);
   assert.match(source, /id: "quote-draft"/);
-  assert.match(source, /app\.append\(top, hero, banner, panel, errorBox, status, results, quoteDraft, future, footer\);/);
+  assert.match(source, /app\.append\(top, hero, banner, panel, errorBox, status, results, quoteDraft, formatIngest, future, footer\);/);
 
   const html = buildHtml();
   assert.match(html, /function buildQuoteDraft\(input, options = \{\}\)/);

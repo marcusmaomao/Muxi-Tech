@@ -299,10 +299,16 @@ test("session grant parser and state machine enforce exact errors and monotonic 
   assert.equal(first.ok, true);
   assert.deepEqual(first.grant, {
     grant_id: "session-1",
+    purpose: "local_offline_synthetic_demo",
+    valid_from: "time-1",
+    expires_at: null,
+    file_sha256: null,
     allowed_names: ["events.csv", "Folder/events.csv", "Folder\\events.csv", "Exact.CSV"],
     status: "active",
     issued_at: "time-1",
     revoked_at: null,
+    source_mode: "synthetic_demo",
+    revoked: false,
   });
   assert.equal(gate.checkName("events.csv").ok, true);
   assert.equal(gate.checkName("Exact.CSV").ok, true);
