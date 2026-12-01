@@ -540,6 +540,47 @@ test("successful authorized import renders the matching quality report and clear
   assert.equal(doc.getElementById("evidence-drilldown"), null);
 });
 
+test("positive import renders and clears the independent evidenced bottleneck section", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const filename = "01_positive.csv";
+  const csv = fs.readFileSync(path.join(qualityFixtures, filename), "utf8");
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "evidenced bottleneck analysis");
+
+  const results = get(doc, "results");
+  const qualityReport = get(doc, "quality-report");
+  const evidencedBottleneck = get(doc, "evidence-bottleneck");
+  assert.equal(results.hidden, false);
+  assert.equal(evidencedBottleneck.parentNode, results);
+  assert.equal(qualityReport.parentNode, results);
+  assert.equal(results.children.indexOf(evidencedBottleneck), results.children.indexOf(qualityReport) + 1);
+  assert.notEqual(evidencedBottleneck, get(doc, "bottleneck"));
+  assert.equal(get(doc, "bottleneck").parentNode === evidencedBottleneck, false);
+
+  const statusText = descendantText(get(doc, "evidence-bottleneck-status"));
+  assert.match(statusText, /仅报自然时长，未扣除休假\/班次，非人工工时/);
+  assert.match(statusText, /不能把两个时间戳之差等同于人工工时/);
+  assert.match(statusText, /本分布为描述性统计，不构成因果结论/);
+  const intervalText = descendantText(get(doc, "evidence-bottleneck-intervals"));
+  assert.match(intervalText, /1800000/);
+  assert.match(intervalText, /15000000/);
+  assert.match(intervalText, /case_id: SYN-QR-001/);
+  const gapText = descendantText(get(doc, "evidence-bottleneck-gaps"));
+  assert.match(gapText, /样本数不足，限制提示：不得外推/);
+
+  get(doc, "clear-session").dispatch("click");
+  assert.equal(results.hidden, true);
+  assert.equal(evidencedBottleneck.children.length, 0);
+  assert.doesNotMatch(descendantText(evidencedBottleneck), /1800000|15000000|SYN-QR-001/);
+  assert.equal(qualityReport.children.length, 0);
+  assert.equal(doc.getElementById("evidence-drilldown"), null);
+});
+
 test("quality report drilldown marks simultaneous events as partial order without invented edges", async (t) => {
   const { doc, control, restore } = mount();
   t.after(restore);
