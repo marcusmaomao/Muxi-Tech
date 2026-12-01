@@ -11,7 +11,27 @@ import { buildRecommendationCardsFromReport } from "../src/recommendation-cards.
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = path.join(root, "samples", "FM-CB1-P0-QR01_fixtures");
-const officialFixtures = "/workspace/项目目录/离线FDE盒子/工程准入/FM-CB1-P0-QR01_fixtures";
+const fixtureSha256Entries = [
+  ["f06cfa74923a5eeeebabad1440e2e77f44ec7eeadde39e670f2ec1d184a47dae", "expected/01_positive.csv.json"],
+  ["8f610026cfc89e58fae769cb9efff4af14b6851d19e6c2d6f5221c95bd0bc682", "expected/01_positive.jsonl.json"],
+  ["0e8eab0e229f5d90e0f633872061a0f13ffeeebfdc39a86e8bdacb2b9f8c343a", "expected/02_missing_column.csv.json"],
+  ["7df372798952690471bd2961bcdfa02ecee988aca620f53e7b7a3d64a866573a", "expected/03_empty_critical.csv.json"],
+  ["90c17fb8ca60099d551745d6e8b64874a9aa011b94bb24f6a124d985a3a02416", "expected/04_duplicates.csv.json"],
+  ["d9d8354317f6794bb8fcd202fa6dcecfa2305912521612d0ff6d277d7e2bf298", "expected/05_simultaneous.csv.json"],
+  ["45283f92f8d8530d48a397c43fedeeb1a591ffd86bc0b739997f6aa662b0da16", "expected/06_missing_key_event.csv.json"],
+  ["488f8f7026b4855292ae2ec9ff93848194eb9bb3c5b3ba67e1759fb17074f91a", "expected/07_time_alias_opt_in.off.json"],
+  ["aae290839513679484867b422d462fa32c384ae3863b6d4eae13798470976f86", "expected/07_time_alias_opt_in.on.json"],
+  ["f0bcaf5f34f86784e17f0aded7d90aa4822cd8272dc88e2f6b83c0b06b0dd367", "inputs/01_positive.csv"],
+  ["1b3c99ea85f31d0a4140ea80f180a43336236df0a253cdff4c097e84a3508835", "inputs/01_positive.jsonl"],
+  ["877c8c94f3ce05b2d96508cb59147db7b280c1590a244ad504a3a8c4504cd3d5", "inputs/02_missing_column.csv"],
+  ["270f8c809577e427e38cf3d6787fb3f3b65fbb6767a6f72b65e662f893808336", "inputs/03_empty_critical.csv"],
+  ["7bb68615b3764ccf2cc8a4bf627081b171e06cbac5622ad24244a2bd7c5cdf80", "inputs/04_duplicates.csv"],
+  ["62b4b1d5af788871abf7426c0d6f14c1d1f4dd9087c1b4428685961d90cea708", "inputs/05_simultaneous.csv"],
+  ["737846935b64ec966fe29d2c6364dc6386fb2b8e60d17f3686fef9f2e00e034c", "inputs/06_missing_key_event.csv"],
+  ["b2d5e7e7a67c8540bb87925307f641956603dc46535a5dd49790355e53d440a3", "inputs/07_time_alias_opt_in.csv"],
+  ["a3b5e3464fb072688b66a15be742444627221bc8a16b4ec2f4a28420cb9937d7", "manifest.json"],
+];
+const fixtureSha256 = new Map(fixtureSha256Entries.map(([sha, rel]) => [rel, sha]));
 const causalBenefitNote = "无因果证据，不承诺可节省工时或成本";
 const blockedNote = "已阻断代为决策 / 自动执行 / 写回系统，不产生确定执行指令";
 
@@ -21,15 +41,6 @@ function digest(file) {
 
 async function reportsByExpectedName() {
   const manifest = JSON.parse(fs.readFileSync(path.join(fixtures, "manifest.json"), "utf8"));
-  const officialSums = new Map(
-    fs.readFileSync(path.join(officialFixtures, "SHA256SUMS"), "utf8")
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => {
-        const [sha, relative] = line.split(/\s+/, 2);
-        return [relative, sha];
-      }),
-  );
   const fixtureFiles = [
     "manifest.json",
     ...new Set(manifest.jobs.flatMap((job) => [
@@ -41,7 +52,7 @@ async function reportsByExpectedName() {
   for (const relative of fixtureFiles) {
     const local = path.join(fixtures, relative);
     assert.equal(fs.lstatSync(local).isSymbolicLink(), false, `${relative} must not be a symlink`);
-    assert.equal(digest(local), officialSums.get(relative), `${relative} must match the official fixture`);
+    assert.equal(digest(local), fixtureSha256.get(relative), `${relative} must match the official fixture`);
   }
 
   const reports = new Map();
