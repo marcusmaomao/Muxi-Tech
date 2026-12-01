@@ -103,3 +103,31 @@ test("statements do not claim a measured benefit", () => {
   assert.equal(blob.includes("提升了"), false);
   assert.equal(blob.includes("预计节省"), false);
 });
+
+test("JavaScript sources do not hard-code local absolute paths", () => {
+  const forbiddenPaths = [
+    "/" + "workspace" + "/",
+    "/" + "Users" + "/",
+    "/" + "home" + "/" + "box" + "/",
+  ];
+  const sourceDirectories = ["src", "scripts", "tests"];
+
+  function sourceFiles(directory) {
+    return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) return sourceFiles(entryPath);
+      return /\.(?:js|mjs)$/.test(entry.name) ? [entryPath] : [];
+    });
+  }
+
+  for (const file of sourceDirectories.flatMap((directory) => sourceFiles(path.join(root, directory)))) {
+    const source = fs.readFileSync(file, "utf8");
+    for (const forbiddenPath of forbiddenPaths) {
+      assert.equal(
+        source.includes(forbiddenPath),
+        false,
+        `${path.relative(root, file)} must not hard-code ${forbiddenPath}`,
+      );
+    }
+  }
+});
