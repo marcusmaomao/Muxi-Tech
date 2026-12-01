@@ -163,6 +163,7 @@ test("source files do not call the network, persist session grants, or interpola
     "src/evidence-drilldown.js",
     "src/bottleneck-analysis.js",
     "scripts/build-html.mjs",
+    "src/recommendation-cards.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
@@ -210,6 +211,25 @@ test("UI source and artifact wire the independent evidenced bottleneck section",
   const html = buildHtml();
   assert.match(html, /function buildBottleneckAnalysisFromReport\(report, options = \{\}\)/);
   assert.match(html, /buildBottleneckAnalysisFromReport\(report\)/);
+  assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
+});
+
+test("UI source and artifact wire the independent recommendation cards section", () => {
+  const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.match(source, /import \{ buildRecommendationCardsFromReport \} from "\.\/recommendation-cards\.js";/);
+  for (const id of [
+    "recommendation-cards",
+    "recommendation-cards-status",
+    "recommendation-cards-list",
+    "recommendation-cards-blocks",
+  ]) {
+    assert.match(source, new RegExp(`id: "${id}"`));
+  }
+
+  const html = buildHtml();
+  assert.match(html, /function buildRecommendationCardsFromReport\(report, options = \{\}\)/);
+  assert.match(html, /buildRecommendationCardsFromReport\(state\.qualityReport\)/);
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
   assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
 });
