@@ -20,12 +20,14 @@ function embedJsString(value) {
 export function buildHtml() {
   const engine = stripModule(fs.readFileSync(path.join(root, "src/engine.js"), "utf8"));
   const qualityReport = stripModule(fs.readFileSync(path.join(root, "src/quality-report.js"), "utf8"));
+  const evidenceDrilldown = stripModule(fs.readFileSync(path.join(root, "src/evidence-drilldown.js"), "utf8"));
   const ui = stripModule(fs.readFileSync(path.join(root, "src/ui.js"), "utf8"));
   const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
   const sample = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
   const script = `"use strict";
 ${engine}
 ${qualityReport}
+${evidenceDrilldown}
 ${ui}
 const FDE_EMBEDDED_SAMPLE_CSV = ${embedJsString(sample)};
 const FDE_EMBEDDED_SAMPLE_NAME = "synthetic-quotation-events.csv";

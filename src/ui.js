@@ -18,6 +18,7 @@ import {
   stringifyReport,
 } from "./engine.js";
 import { buildQualityReportFromText } from "./quality-report.js";
+import { buildEvidenceDrilldownFromReport } from "./evidence-drilldown.js";
 
 export const SESSION_GRANT_ERRORS = Object.freeze({
   missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
@@ -660,7 +661,121 @@ export function mountEvidenceBox(doc, env) {
     qualityReport.replaceChildren(
       h("h2", { text: "质量报告" }),
       h("pre", { class: "mono", text: fields.map(([key, value]) => `${key}: ${String(value)}`).join("\n") }),
+      renderEvidenceDrilldown(report),
     );
+  }
+
+  function renderEvidenceDrilldown(report) {
+    const drilldown = buildEvidenceDrilldownFromReport(report);
+    const statusNode = h("p", {
+      id: "evidence-drilldown-status",
+      class: "mono",
+      text: drilldown.display_complete_process || "选择质量报告案例查看部分轨迹。",
+    });
+    const caseListNode = h("div", {
+      id: "evidence-drilldown-case-list",
+      class: "cases",
+    });
+    const detailNode = h("div", {
+      id: "evidence-drilldown-detail",
+      class: "detail",
+    }, [h("p", { text: "尚未选择质量报告案例。" })]);
+    const rejection = drilldown.rejection_summary;
+    const rejectionText = [
+      `提交：${rejection.submitted_row_count}`,
+      `确定：${rejection.determined_process_count}`,
+      `拒收或隔离：${rejection.rejected_or_isolated_count}`,
+      `重复：${rejection.duplicate_row_count}`,
+      `缺字段率：${String(rejection.missing_fields_rate)}`,
+    ].join("；");
+    const rejectionNode = h("button", {
+      id: "evidence-drilldown-rejection",
+      class: "secondary",
+      type: "button",
+      text: rejectionText,
+      on: {
+        click: () => {
+          statusNode.textContent = drilldown.display_complete_process || "拒收摘要（只读）";
+          detailNode.replaceChildren(
+            h("h3", { text: "拒收摘要" }),
+            h("p", { class: "mono", text: rejectionText }),
+            h("p", { text: rejection.note }),
+          );
+        },
+      },
+    });
+
+    for (const caseItem of drilldown.cases) {
+      caseListNode.append(h("button", {
+        class: "secondary",
+        type: "button",
+        text: `${caseItem.case_id}（确定事件 ${caseItem.determined_event_count}）`,
+        on: { click: () => renderEvidenceDrilldownCase(caseItem, statusNode, detailNode) },
+      }));
+    }
+
+    return h("div", { id: "evidence-drilldown", class: "detail" }, [
+      h("h3", { text: "证据钻取与单案轨迹" }),
+      statusNode,
+      h("p", { text: "拒收统计仅显示计数，不展开未进入确定流程的逐行证据。" }),
+      rejectionNode,
+      h("h3", { text: "质量报告案例" }),
+      caseListNode,
+      detailNode,
+    ]);
+  }
+
+  function renderEvidenceDrilldownCase(caseItem, statusNode, detailNode) {
+    statusNode.textContent = [caseItem.display_status, caseItem.display_order_label]
+      .filter(Boolean)
+      .join("；");
+    const children = [
+      h("h3", { text: `案例 ${caseItem.case_id}` }),
+      h("p", { text: caseItem.display_status }),
+    ];
+    if (caseItem.display_order_label) {
+      children.push(h("p", { text: caseItem.display_order_label }));
+    }
+    children.push(h("h3", { text: `轨迹步骤（${caseItem.steps.length}）` }));
+    for (const step of caseItem.steps) {
+      children.push(h("div", { class: "case" }, [
+        h("p", { class: "mono", text: `record_index: ${step.record_index}` }),
+        h("p", { class: "mono", text: `case_id: ${step.case_id}` }),
+        h("p", { class: "mono", text: `activity: ${step.activity}` }),
+        h("p", { class: "mono", text: `timestamp: ${step.timestamp}` }),
+        h("p", { class: "mono", text: `role: ${step.role}` }),
+        h("p", { class: "mono", text: `source: ${step.source}` }),
+        h("p", { class: "mono", text: `evidence: ${step.evidence}` }),
+        h("p", { class: "mono", text: `concurrent_with: ${step.concurrent_with.join(", ")}` }),
+      ]));
+    }
+
+    children.push(h("h3", { text: `边（${caseItem.edges.length}）` }));
+    for (const edge of caseItem.edges) {
+      children.push(h("div", { class: "case" }, [
+        h("p", { class: "mono", text: `from_record_index: ${edge.from_record_index}` }),
+        h("p", { class: "mono", text: `to_record_index: ${edge.to_record_index}` }),
+        h("p", { class: "mono", text: `from_activity: ${edge.from_activity}` }),
+        h("p", { class: "mono", text: `to_activity: ${edge.to_activity}` }),
+        h("p", { class: "mono", text: `from_evidence: ${edge.from_evidence}` }),
+        h("p", { class: "mono", text: `to_evidence: ${edge.to_evidence}` }),
+        h("p", { class: "mono", text: `elapsed_ms: ${edge.elapsed_ms}` }),
+        h("p", { class: "mono", text: `elapsed_kind: ${edge.elapsed_kind}` }),
+        h("p", { class: "mono", text: `not_labor_hours: ${edge.not_labor_hours}` }),
+        h("p", { class: "mono", text: `not_benefit: ${edge.not_benefit}` }),
+      ]));
+    }
+
+    children.push(h("h3", { text: `并发组（${caseItem.concurrent_groups.length}）` }));
+    for (const group of caseItem.concurrent_groups) {
+      children.push(h("div", { class: "case" }, [
+        h("p", { class: "mono", text: `timestamp: ${group.timestamp}` }),
+        h("p", { class: "mono", text: `record_indexes: ${group.record_indexes.join(", ")}` }),
+        h("p", { class: "mono", text: `activities: ${group.activities.join(", ")}` }),
+        h("p", { class: "mono", text: `evidence: ${group.evidence.join(", ")}` }),
+      ]));
+    }
+    detailNode.replaceChildren(...children);
   }
 
   function renderSummary() {
