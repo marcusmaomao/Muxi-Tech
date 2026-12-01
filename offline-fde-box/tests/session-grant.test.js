@@ -9,6 +9,7 @@ import { buildQualityReportFromText } from "../src/quality-report.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sampleCsv = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
+const qualityFixtures = path.join(root, "samples", "FM-CB1-P0-QR01_fixtures", "inputs");
 
 function plain(value) {
   return JSON.parse(JSON.stringify(value));
@@ -187,6 +188,12 @@ function get(doc, id) {
   const node = doc.getElementById(id);
   assert.ok(node, `missing #${id}`);
   return node;
+}
+
+function descendantText(node) {
+  return [node.textContent, ...node.children.flatMap((child) => descendantText(child))]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function selectFile(doc, file) {
@@ -498,8 +505,85 @@ test("successful authorized import renders the matching quality report and clear
   assert.equal(get(doc, "report-preview").hidden, true);
   assert.equal(get(doc, "report-preview").textContent, "");
 
+  const drilldown = get(doc, "evidence-drilldown");
+  assert.equal(qualityReport.querySelector("#evidence-drilldown"), drilldown);
+  assert.equal(drilldown.parentNode, qualityReport);
+  const rejectionSummary = get(doc, "evidence-drilldown-rejection");
+  assert.match(rejectionSummary.textContent, /提交：1；确定：1；拒收或隔离：0；重复：0；缺字段率：0\/1/);
+  rejectionSummary.dispatch("click");
+  const rejectionDetailText = descendantText(get(doc, "evidence-drilldown-detail"));
+  assert.match(rejectionDetailText, /被拒或隔离行未进入确定流程/);
+  assert.doesNotMatch(rejectionDetailText, /record_index:/);
+  const drilldownCases = get(doc, "evidence-drilldown-case-list");
+  assert.equal(drilldownCases.children.length, 1);
+  assert.match(drilldownCases.children[0].textContent, /C/);
+  drilldownCases.children[0].dispatch("click");
+  const drilldownDetail = get(doc, "evidence-drilldown-detail");
+  const detailText = descendantText(drilldownDetail);
+  for (const expectedText of [
+    "record_index: 1",
+    "case_id: C",
+    "activity: inquiry_received",
+    "timestamp: 2026-01-01T00:00:00Z",
+    "role: r",
+    "source: s",
+    "evidence: E",
+  ]) {
+    assert.match(detailText, new RegExp(expectedText));
+  }
+  assert.match(get(doc, "evidence-drilldown-status").textContent, /无法重建完整流程/);
+
   get(doc, "clear-session").dispatch("click");
   assert.equal(results.hidden, true);
   assert.equal(qualityReport.children.length, 0);
   assert.equal(qualityReport.querySelector("pre"), null);
+  assert.equal(doc.getElementById("evidence-drilldown"), null);
+});
+
+test("quality report drilldown marks simultaneous events as partial order without invented edges", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const filename = "05_simultaneous.csv";
+  const csv = fs.readFileSync(path.join(qualityFixtures, filename), "utf8");
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "simultaneous quality report analysis");
+
+  const drilldownCases = get(doc, "evidence-drilldown-case-list");
+  assert.equal(drilldownCases.children.length, 1);
+  assert.match(drilldownCases.children[0].textContent, /SYN-QR-005/);
+  drilldownCases.children[0].dispatch("click");
+
+  const statusText = get(doc, "evidence-drilldown-status").textContent;
+  assert.match(statusText, /无法重建完整流程/);
+  assert.match(statusText, /部分有序 \/ 同刻并发/);
+  const detailText = descendantText(get(doc, "evidence-drilldown-detail"));
+  assert.match(detailText, /并发组（1）/);
+  assert.match(detailText, /record_indexes: 1, 2/);
+  assert.match(detailText, /边（0）/);
+  assert.doesNotMatch(detailText, /from_record_index:/);
+  assert.doesNotMatch(detailText, /然后|下一步/);
+});
+
+test("quality report drilldown labels a single determined event as unable to reconstruct", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const filename = "03_empty_critical.csv";
+  const csv = fs.readFileSync(path.join(qualityFixtures, filename), "utf8");
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "single-event quality report analysis");
+
+  assert.match(get(doc, "evidence-drilldown-status").textContent, /无法重建完整流程/);
+  const drilldownCases = get(doc, "evidence-drilldown-case-list");
+  assert.equal(drilldownCases.children.length, 1);
+  drilldownCases.children[0].dispatch("click");
+  assert.match(get(doc, "evidence-drilldown-status").textContent, /无法重建完整流程/);
+  assert.match(descendantText(get(doc, "evidence-drilldown-detail")), /边（0）/);
 });
