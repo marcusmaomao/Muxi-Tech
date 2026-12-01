@@ -21,6 +21,7 @@ import { buildQualityReportFromText } from "./quality-report.js";
 import { buildEvidenceDrilldownFromReport } from "./evidence-drilldown.js";
 import { buildBottleneckAnalysisFromReport } from "./bottleneck-analysis.js";
 import { buildRecommendationCardsFromReport } from "./recommendation-cards.js";
+import { buildControlledExportFromReport } from "./controlled-export.js";
 
 export const SESSION_GRANT_ERRORS = Object.freeze({
   missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
@@ -276,6 +277,17 @@ export function mountEvidenceBox(doc, env) {
   const qualityReport = h("section", { id: "quality-report", class: "wrap section" });
   const evidenceBottleneck = h("section", { id: "evidence-bottleneck", class: "wrap section" });
   const recommendationCards = h("section", { id: "recommendation-cards", class: "wrap section" });
+  const controlledExport = h("section", { id: "controlled-export", class: "wrap section" });
+  const controlledExportStatus = h("div", { id: "controlled-export-status", class: "detail" });
+  const controlledExportPreview = h("pre", { id: "controlled-export-preview", class: "mono" });
+  const controlledExportGate = h("div", { id: "controlled-export-gate", class: "detail" });
+  controlledExport.append(
+    h("p", { class: "index", text: "07  受控导出" }),
+    h("h2", { text: "脱敏候选包与审批门禁" }),
+    controlledExportStatus,
+    controlledExportPreview,
+    controlledExportGate,
+  );
   const reportPreview = h("pre", { id: "report-preview", class: "mono" });
   reportPreview.hidden = true;
 
@@ -316,6 +328,7 @@ export function mountEvidenceBox(doc, env) {
       shaStatus,
       reportPreview,
     ]),
+    controlledExport,
   );
 
   future.append(
@@ -645,6 +658,7 @@ export function mountEvidenceBox(doc, env) {
     renderQualityReport();
     renderEvidenceBottleneck();
     renderRecommendationCards();
+    renderControlledExport();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
   }
 
@@ -834,6 +848,43 @@ export function mountEvidenceBox(doc, env) {
       listNode,
       h("h3", { text: "阻断与资料提示" }),
       blocksNode,
+    );
+  }
+
+  function renderControlledExport() {
+    const controlled = buildControlledExportFromReport(state.qualityReport, {
+      policy: {
+        export_allowed: false,
+        allowed_recipients: [],
+        allowed_purposes: [],
+      },
+      approval: {
+        approved: false,
+        package_hash: null,
+        purpose: null,
+        recipient: null,
+        now: null,
+      },
+    });
+    controlledExportStatus.replaceChildren(
+      h("p", { class: "mono", text: `package_hash: ${controlled.package_hash}` }),
+      h("p", {
+        class: "mono",
+        text: `redaction_hits: email=${controlled.redaction.hit_counts.email}; phone=${controlled.redaction.hit_counts.phone}; id_or_account=${controlled.redaction.hit_counts.id_or_account}; uncovered=${controlled.redaction.hit_counts.uncovered}`,
+      }),
+    );
+    controlledExportPreview.textContent = JSON.stringify(controlled.preview, null, 2);
+    controlledExportGate.replaceChildren(
+      h("p", { text: `门禁拒绝：${controlled.denial_reason}` }),
+      h("p", { class: "mono", text: `denial_reasons: ${controlled.denial_reasons.join(", ")}` }),
+      h("p", { text: controlled.disclaimers.remote_erase }),
+    );
+    controlledExport.replaceChildren(
+      h("p", { class: "index", text: "07  受控导出" }),
+      h("h2", { text: "脱敏候选包与审批门禁" }),
+      controlledExportStatus,
+      controlledExportPreview,
+      controlledExportGate,
     );
   }
 
@@ -1411,6 +1462,7 @@ export function mountEvidenceBox(doc, env) {
     qualityReport.replaceChildren();
     evidenceBottleneck.replaceChildren();
     recommendationCards.replaceChildren();
+    controlledExport.replaceChildren();
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;
