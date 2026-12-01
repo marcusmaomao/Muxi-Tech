@@ -25,6 +25,7 @@ export function buildHtml() {
   const recommendationCards = stripModule(fs.readFileSync(path.join(root, "src/recommendation-cards.js"), "utf8"));
   const controlledExport = stripModule(fs.readFileSync(path.join(root, "src/controlled-export.js"), "utf8"));
   const columnMapping = stripModule(fs.readFileSync(path.join(root, "src/column-mapping.js"), "utf8"));
+  const quoteDraft = stripModule(fs.readFileSync(path.join(root, "src/quote-draft.js"), "utf8"));
   const ui = stripModule(fs.readFileSync(path.join(root, "src/ui.js"), "utf8"));
   const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
   const sample = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
@@ -36,6 +37,7 @@ ${bottleneckAnalysis}
 ${recommendationCards}
 ${controlledExport}
 ${columnMapping}
+${quoteDraft}
 ${ui}
 const FDE_EMBEDDED_SAMPLE_CSV = ${embedJsString(sample)};
 const FDE_EMBEDDED_SAMPLE_NAME = "synthetic-quotation-events.csv";
