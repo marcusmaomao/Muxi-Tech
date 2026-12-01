@@ -1,4 +1,5 @@
 import { sha256HexBytes } from "./session-grant.js";
+import { ingestXlsxWorkbook } from "./xlsx-ingest.js";
 
 const FORMAT_MAX_BYTES = 262144;
 const FORMAT_OLE_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -335,8 +336,12 @@ export function ingestLocalFile({ filename, bytes, options = {} } = {}) {
   if (extension === ".pdf" || formatHasPrefix(inputBytes, [0x25, 0x50, 0x44, 0x46])) {
     return withHash({ format: "pdf", reason_code: "pdf_ocr_unconfigured", message: "OCR 未配置 / 仅支持可选中文本。本切片不抽取 PDF 文本。" });
   }
+  if (extension === ".xlsb") {
+    return withHash({ format: "xlsb", reason_code: "unsupported_binary_workbook", message: "不支持 .xlsb 二进制工作簿格式；请另存为 UTF-8 CSV 或 TSV 后再导入。" });
+  }
   if (extension === ".xlsx") {
-    return withHash({ format: "xlsx", reason_code: "xlsx_parser_not_configured", message: "本切片未配置工作簿解析；请另存为 UTF-8 CSV 或 TSV 后再导入" });
+    const result = ingestXlsxWorkbook({ filename, bytes: inputBytes, options });
+    return withHash({ ...result, file_sha256: fileSha256 });
   }
 
   const decoded = formatDecodeUtf8(inputBytes);

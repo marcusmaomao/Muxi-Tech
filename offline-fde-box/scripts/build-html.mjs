@@ -30,6 +30,7 @@ export function buildHtml() {
   const columnMapping = stripModule(fs.readFileSync(path.join(root, "src/column-mapping.js"), "utf8"));
   const quoteDraft = stripModule(fs.readFileSync(path.join(root, "src/quote-draft.js"), "utf8"));
   const sessionGrant = stripModule(fs.readFileSync(path.join(root, "src/session-grant.js"), "utf8"));
+  const xlsxIngest = stripModule(fs.readFileSync(path.join(root, "src/xlsx-ingest.js"), "utf8"));
   const formatIngest = stripModule(fs.readFileSync(path.join(root, "src/format-ingest.js"), "utf8"));
   const ui = stripModule(fs.readFileSync(path.join(root, "src/ui.js"), "utf8"));
   const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
@@ -44,6 +45,7 @@ ${controlledExport}
 ${columnMapping}
 ${quoteDraft}
 ${sessionGrant}
+${xlsxIngest}
 ${formatIngest}
 ${ui}
 const FDE_EMBEDDED_SAMPLE_CSV = ${embedJsString(sample)};
