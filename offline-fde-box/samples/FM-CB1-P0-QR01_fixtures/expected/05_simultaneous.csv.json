@@ -1,0 +1,84 @@
+{
+  "report_id": "qr01-62b4b1d5af788871",
+  "rule_version": "FM-CB1-P0-QR01.v0",
+  "algorithm_version": "box-w01.1.1",
+  "package_version": "0.1.0",
+  "permission_version": "synthetic-no-grant",
+  "input": {
+    "filename": "05_simultaneous.csv",
+    "sha256": "62b4b1d5af788871abf7426c0d6f14c1d1f4dd9087c1b4428685961d90cea708",
+    "kind": "csv",
+    "accept_time_alias": false
+  },
+  "observation_window": {
+    "start": "2026-11-16T10:00:00+08:00",
+    "end": "2026-11-16T10:00:00+08:00",
+    "timezone_display": "Asia/Shanghai",
+    "source": "determined_process_timestamps"
+  },
+  "counts": {
+    "submitted_row_count": 2,
+    "determined_process_count": 2,
+    "rejected_or_isolated_count": 0,
+    "duplicate_row_count": 0,
+    "file_rejected": false,
+    "submitted_row_denominator": 2,
+    "determined_process_denominator": 2,
+    "rejected_or_isolated_denominator": 2,
+    "duplicate_row_denominator": 2
+  },
+  "missing_fields": {
+    "numerator": 0,
+    "denominator": 2,
+    "rate": "0/2"
+  },
+  "coverage": {
+    "process_population": null,
+    "visible_sample_count": 1,
+    "coverage_rate": null,
+    "coverage_rate_reason": "no_process_population"
+  },
+  "reconstruction": {
+    "cannot_reconstruct_complete_process": true,
+    "workflow_completeness_claim": "not_claimed",
+    "invented_nodes": []
+  },
+  "file_error": null,
+  "cases": [
+    {
+      "case_id": "SYN-QR-005",
+      "determined_event_count": 2,
+      "simultaneous_timestamps": true,
+      "missing_declared_activities": [],
+      "reconstruction_status": "cannot_reconstruct_complete_process",
+      "invented_nodes": [],
+      "edges": []
+    }
+  ],
+  "nodes": [
+    {
+      "record_index": 1,
+      "case_id": "SYN-QR-005",
+      "activity": "note_a",
+      "timestamp": "2026-11-16T10:00:00+08:00",
+      "role": "sales",
+      "source": "syn_log",
+      "evidence": "SYN-EV-51"
+    },
+    {
+      "record_index": 2,
+      "case_id": "SYN-QR-005",
+      "activity": "note_b",
+      "timestamp": "2026-11-16T10:00:00+08:00",
+      "role": "reviewer",
+      "source": "syn_log",
+      "evidence": "SYN-EV-52"
+    }
+  ],
+  "edges": [],
+  "elapsed_claim": {
+    "labor_hours": false,
+    "benefit": false,
+    "note": "窗口内时间差若出现在边的 elapsed_ms，仅为自然历时，不是人工工时或收益。"
+  }
+}

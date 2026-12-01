@@ -1,0 +1,3 @@
+{"case_id":"SYN-QR-001","activity":"inquiry_received","timestamp":"2026-11-16T09:00:00+08:00","role":"sales","source":"syn_log","evidence":"SYN-EV-01"}
+{"case_id":"SYN-QR-001","activity":"review_started","timestamp":"2026-11-16T09:30:00+08:00","role":"reviewer","source":"syn_log","evidence":"SYN-EV-02"}
+{"case_id":"SYN-QR-001","activity":"review_completed","timestamp":"2026-11-16T13:40:00+08:00","role":"reviewer","source":"syn_log","evidence":"SYN-EV-03"}

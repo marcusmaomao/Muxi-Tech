@@ -1,0 +1,3 @@
+case_id,activity,timestamp,role,source,evidence
+SYN-QR-006,inquiry_received,2026-11-16T09:00:00+08:00,sales,syn_log,SYN-EV-60
+SYN-QR-006,review_completed,2026-11-16T13:40:00+08:00,reviewer,syn_log,SYN-EV-62
