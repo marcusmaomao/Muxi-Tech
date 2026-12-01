@@ -174,6 +174,7 @@ test("source files do not call the network, persist session grants, or interpola
     "scripts/build-html.mjs",
     "src/recommendation-cards.js",
     "src/controlled-export.js",
+    "src/column-mapping.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
@@ -186,8 +187,9 @@ test("UI source wires the quality report builder to the current successful impor
   const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
   assert.match(source, /import \{ buildQualityReportFromText \} from "\.\/quality-report\.js";/);
   assert.match(source, /import \{ buildEvidenceDrilldownFromReport \} from "\.\/evidence-drilldown\.js";/);
-  assert.match(source, /await buildQualityReportFromText\(loaded\.text, \{\s*filename: loaded\.filename,\s*acceptTimeAlias: Boolean\(acceptTimeAliasOption\),\s*\}\);/);
+  assert.match(source, /await buildQualityReportFromText\(textForAnalysis, \{\s*filename: loaded\.filename,\s*acceptTimeAlias: Boolean\(acceptTimeAliasOption\),\s*declared_required_activities: importConfiguration\.declared_required_activities,\s*process_population: importConfiguration\.process_population,\s*\}\);/);
   assert.match(source, /await buildQualityReportFromText[\s\S]*if \(!importIsCurrent\(token, grantId, filename\)\) return;/);
+  assert.match(source, /import \{ applyColumnMapping \} from "\.\/column-mapping\.js";/);
   assert.match(source, /id: "quality-report"/);
   for (const id of [
     "evidence-drilldown",
@@ -202,6 +204,7 @@ test("UI source wires the quality report builder to the current successful impor
   const html = buildHtml();
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
   assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
+  assert.match(html, /function applyColumnMapping\(rawText, mapping, options = \{\}\)/);
   assert.match(html, /function buildEvidenceDrilldownFromReport\(report\)/);
   assert.match(html, /h\("h2", \{ text: "质量报告" \}\)/);
 });

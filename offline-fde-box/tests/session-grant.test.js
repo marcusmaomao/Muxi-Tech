@@ -748,3 +748,22 @@ test("rejected analysis preserves the existing error and never renders controlle
   assert.equal(controlledExport.children.length, 0);
   assert.doesNotMatch(descendantText(controlledExport), /已放行|exported\s*===\s*true/);
 });
+
+test("local export keeps its button ancestry and states the controlled-export boundary", (t) => {
+  const { doc, restore } = mount();
+  t.after(restore);
+  const exportJson = get(doc, "export-json");
+  const exportCsv = get(doc, "export-csv");
+  const actions = exportJson.parentNode;
+  const exportSection = actions.parentNode;
+  const boundary = get(doc, "local-export-boundary");
+
+  assert.equal(exportCsv.parentNode, actions);
+  assert.equal(exportJson.parentNode.parentNode, exportSection);
+  assert.equal(exportCsv.parentNode.parentNode, exportSection);
+  assert.equal(boundary.parentNode, exportSection);
+  assert.notEqual(boundary.parentNode, actions);
+  assert.equal(boundary.textContent, "仅本机工作副本，不等于已批准外传（受控外传请见 07 受控导出）");
+  assert.equal(exportJson.textContent, "下载 JSON 报告");
+  assert.equal(exportCsv.textContent, "下载消毒后的 CSV");
+});

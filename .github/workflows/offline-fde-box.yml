@@ -31,8 +31,8 @@ jobs:
       - name: Build HTML artifact
         run: node scripts/build-html.mjs
 
-      - name: Official nine-file tests
-        run: node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js tests/session-grant.test.js tests/quality-report.test.js tests/evidence-drilldown.test.js tests/bottleneck-analysis.test.js tests/recommendation-cards.test.js tests/controlled-export.test.js
+      - name: Official ten-file tests
+        run: node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js tests/session-grant.test.js tests/quality-report.test.js tests/evidence-drilldown.test.js tests/bottleneck-analysis.test.js tests/recommendation-cards.test.js tests/controlled-export.test.js tests/p0-ux-closure.test.js
 
       - name: Rebuild and confirm HTML is unchanged
         run: |
