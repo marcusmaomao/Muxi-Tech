@@ -156,7 +156,13 @@ test("artifact APIs keep embedded timestamp sample identical with time alias on 
 });
 
 test("source files do not call the network, persist session grants, or interpolate markup", () => {
-  const files = ["src/engine.js", "src/ui.js", "src/styles.css", "scripts/build-html.mjs"];
+  const files = [
+    "src/engine.js",
+    "src/ui.js",
+    "src/styles.css",
+    "src/evidence-drilldown.js",
+    "scripts/build-html.mjs",
+  ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
     const text = fs.readFileSync(path.join(root, file), "utf8");
@@ -167,11 +173,23 @@ test("source files do not call the network, persist session grants, or interpola
 test("UI source wires the quality report builder to the current successful import", () => {
   const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
   assert.match(source, /import \{ buildQualityReportFromText \} from "\.\/quality-report\.js";/);
+  assert.match(source, /import \{ buildEvidenceDrilldownFromReport \} from "\.\/evidence-drilldown\.js";/);
   assert.match(source, /await buildQualityReportFromText\(loaded\.text, \{\s*filename: loaded\.filename,\s*acceptTimeAlias: Boolean\(acceptTimeAliasOption\),\s*\}\);/);
   assert.match(source, /await buildQualityReportFromText[\s\S]*if \(!importIsCurrent\(token, grantId, filename\)\) return;/);
   assert.match(source, /id: "quality-report"/);
+  for (const id of [
+    "evidence-drilldown",
+    "evidence-drilldown-case-list",
+    "evidence-drilldown-rejection",
+    "evidence-drilldown-detail",
+    "evidence-drilldown-status",
+  ]) {
+    assert.match(source, new RegExp(`id: "${id}"`));
+  }
 
   const html = buildHtml();
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
+  assert.match(html, /function buildEvidenceDrilldownFromReport\(report\)/);
   assert.match(html, /h\("h2", \{ text: "质量报告" \}\)/);
 });
