@@ -767,3 +767,54 @@ test("local export keeps its button ancestry and states the controlled-export bo
   assert.equal(exportJson.textContent, "下载 JSON 报告");
   assert.equal(exportCsv.textContent, "下载消毒后的 CSV");
 });
+
+test("quote draft remains a visible sibling across sample, clear, and rejected import", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const results = get(doc, "results");
+  const quoteDraft = get(doc, "quote-draft");
+  const future = get(doc, "future-section");
+  const sampleButton = get(doc, "quote-draft-prd-sample");
+  const blockButton = get(doc, "quote-draft-block-examples");
+  const output = get(doc, "quote-draft-output");
+  const preview = get(doc, "quote-draft-preview");
+  const siblings = results.parentNode.children;
+
+  assert.equal(results.hidden, true);
+  assert.equal(quoteDraft.hidden, false);
+  assert.notEqual(quoteDraft.parentNode, results);
+  assert.ok(siblings.indexOf(results) < siblings.indexOf(quoteDraft));
+  assert.ok(siblings.indexOf(quoteDraft) < siblings.indexOf(future));
+  assert.match(descendantText(quoteDraft), /08  确定性报价草稿/);
+  assert.ok(sampleButton);
+  assert.ok(blockButton);
+
+  sampleButton.dispatch("click");
+  assert.match(descendantText(output), /12107\.95/);
+  const exportSection = get(doc, "export-json").parentNode.parentNode;
+  const controlledExport = get(doc, "controlled-export");
+  assert.equal(get(doc, "export-csv").parentNode.parentNode, exportSection);
+  assert.equal(controlledExport.parentNode, results);
+
+  control.clearSession();
+  assert.match(output.textContent, /尚未验算/);
+  assert.doesNotMatch(descendantText(output), /12107\.95/);
+  assert.equal(preview.textContent, "");
+  assert.equal(quoteDraft.hidden, false);
+  assert.ok(get(doc, "quote-draft-prd-sample"));
+  assert.ok(get(doc, "quote-draft-block-examples"));
+
+  const filename = "invalid.csv";
+  const csv = "not,a,valid,event,file\n";
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "rejected quote draft sibling analysis");
+
+  assert.equal(results.hidden, true);
+  assert.equal(controlledExport.children.length, 0);
+  assert.equal(quoteDraft.hidden, false);
+  assert.ok(get(doc, "quote-draft-prd-sample"));
+  assert.ok(get(doc, "quote-draft-block-examples"));
+});

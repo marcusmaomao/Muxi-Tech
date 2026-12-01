@@ -175,6 +175,7 @@ test("source files do not call the network, persist session grants, or interpola
     "src/recommendation-cards.js",
     "src/controlled-export.js",
     "src/column-mapping.js",
+    "src/quote-draft.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
@@ -262,6 +263,19 @@ test("UI source and artifact wire the independent controlled export section", ()
   assert.match(html, /function buildControlledExportFromReport\(report, options = \{\}\)/);
   assert.match(html, /07  受控导出/);
   assert.match(html, /无法技术保证已离箱副本远程擦除/);
+  assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
+});
+
+test("UI source and artifact wire the independent deterministic quote draft section", () => {
+  const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.match(source, /import \{ buildQuoteDraft, createPrdSyntheticQuoteInput \} from "\.\/quote-draft\.js";/);
+  assert.match(source, /id: "quote-draft"/);
+  assert.match(source, /app\.append\(top, hero, banner, panel, errorBox, status, results, quoteDraft, future, footer\);/);
+
+  const html = buildHtml();
+  assert.match(html, /function buildQuoteDraft\(input, options = \{\}\)/);
+  assert.match(html, /08  确定性报价草稿/);
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
   assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
 });
