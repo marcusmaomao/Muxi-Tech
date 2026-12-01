@@ -20,6 +20,7 @@ import {
 import { buildQualityReportFromText } from "./quality-report.js";
 import { buildEvidenceDrilldownFromReport } from "./evidence-drilldown.js";
 import { buildBottleneckAnalysisFromReport } from "./bottleneck-analysis.js";
+import { buildRecommendationCardsFromReport } from "./recommendation-cards.js";
 
 export const SESSION_GRANT_ERRORS = Object.freeze({
   missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
@@ -274,6 +275,7 @@ export function mountEvidenceBox(doc, env) {
   const inputKind = h("p", { id: "input-kind", text: "尚未载入。" });
   const qualityReport = h("section", { id: "quality-report", class: "wrap section" });
   const evidenceBottleneck = h("section", { id: "evidence-bottleneck", class: "wrap section" });
+  const recommendationCards = h("section", { id: "recommendation-cards", class: "wrap section" });
   const reportPreview = h("pre", { id: "report-preview", class: "mono" });
   reportPreview.hidden = true;
 
@@ -305,6 +307,7 @@ export function mountEvidenceBox(doc, env) {
     h("div", { class: "wrap" }, [theater]),
     qualityReport,
     evidenceBottleneck,
+    recommendationCards,
     h("section", { class: "wrap section" }, [
       h("p", { class: "index", text: "06  导出" }),
       h("h2", { text: "报告留在本机" }),
@@ -641,6 +644,7 @@ export function mountEvidenceBox(doc, env) {
     updatePlaybackLabels();
     renderQualityReport();
     renderEvidenceBottleneck();
+    renderRecommendationCards();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
   }
 
@@ -739,6 +743,97 @@ export function mountEvidenceBox(doc, env) {
       intervalsNode,
       h("h3", { text: "反证与缺口" }),
       gapsNode,
+    );
+  }
+
+  function renderRecommendationCards() {
+    const recommendation = buildRecommendationCardsFromReport(state.qualityReport);
+    const statusNode = h("div", {
+      id: "recommendation-cards-status",
+      class: "detail",
+    }, [
+      h("p", { text: "待人审草案 / 未批准" }),
+      h("p", { text: recommendation.disclaimers.causal_benefit_note }),
+      h("p", { text: recommendation.disclaimers.draft_only_note }),
+      h("p", { text: recommendation.disclaimers.constraints_note }),
+      h("p", { text: recommendation.disclaimers.existing_rules_note }),
+    ]);
+    const listNode = h("div", {
+      id: "recommendation-cards-list",
+      class: "cases",
+    });
+    for (const card of recommendation.cards) {
+      const evidenceNode = h("div", { class: "detail" });
+      if (card.evidence.length === 0) {
+        evidenceNode.append(h("p", { text: card.hypothesis_note }));
+      } else {
+        for (const evidence of card.evidence) {
+          evidenceNode.append(h("pre", {
+            class: "mono",
+            text: [
+              `case_id: ${evidence.case_id}`,
+              `from_activity: ${evidence.from_activity}`,
+              `to_activity: ${evidence.to_activity}`,
+              `from_record_index: ${evidence.from_record_index}`,
+              `to_record_index: ${evidence.to_record_index}`,
+              `from_evidence: ${evidence.from_evidence}`,
+              `to_evidence: ${evidence.to_evidence}`,
+              `from_source: ${evidence.from_source}`,
+              `to_source: ${evidence.to_source}`,
+              `elapsed_ms: ${evidence.elapsed_ms}`,
+            ].join("\n"),
+          }));
+        }
+      }
+      listNode.append(h("div", { class: "case" }, [
+        h("h3", { text: card.problem }),
+        h("p", { class: "mono", text: `card_id: ${card.card_id}；cardKind: ${card.cardKind}；basisType: ${card.basisType}` }),
+        h("h4", { text: "problem" }),
+        h("p", { text: card.problem }),
+        h("h4", { text: "evidence" }),
+        evidenceNode,
+        h("h4", { text: "alternatives" }),
+        h("ul", {}, card.alternatives.map((item) => h("li", { text: item }))),
+        h("h4", { text: "risks" }),
+        h("ul", {}, card.risks.map((item) => h("li", { text: item }))),
+        h("h4", { text: "verification" }),
+        h("p", { text: card.verification }),
+        h("h4", { text: "owner" }),
+        h("p", { text: card.owner }),
+        h("h4", { text: "approvalStatus" }),
+        h("p", { text: card.approvalStatus }),
+        h("p", { text: card.causal_benefit_note }),
+      ]));
+    }
+    if (recommendation.cards.length === 0) {
+      listNode.append(h("p", { text: "本次未生成建议草案。" }));
+    }
+
+    const blocksNode = h("div", {
+      id: "recommendation-cards-blocks",
+      class: "detail",
+    });
+    for (const block of recommendation.blocks) {
+      blocksNode.append(h("p", { class: "mono", text: `${block.kind}: ${block.note}` }));
+    }
+    for (const card of recommendation.cards) {
+      if (card.hypothesis_note) blocksNode.append(h("p", { text: card.hypothesis_note }));
+      for (const reason of card.downgrade_reasons) {
+        blocksNode.append(h("p", { text: `${card.card_id}：${reason}` }));
+      }
+    }
+    if (recommendation.blocks.length === 0
+      && recommendation.cards.every((card) => card.hypothesis_note == null
+        && card.downgrade_reasons.length === 0)) {
+      blocksNode.append(h("p", { text: "无额外阻断或资料不足提示。" }));
+    }
+
+    recommendationCards.replaceChildren(
+      h("h2", { text: "可核验建议卡与人审草案" }),
+      statusNode,
+      listNode,
+      h("h3", { text: "阻断与资料提示" }),
+      blocksNode,
     );
   }
 
@@ -1315,6 +1410,7 @@ export function mountEvidenceBox(doc, env) {
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
     qualityReport.replaceChildren();
     evidenceBottleneck.replaceChildren();
+    recommendationCards.replaceChildren();
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as ui from "../src/ui.js";
 import { analyzeCsvText } from "../src/engine.js";
 import { buildQualityReportFromText } from "../src/quality-report.js";
+import { buildRecommendationCardsFromReport } from "../src/recommendation-cards.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sampleCsv = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
@@ -579,6 +580,63 @@ test("positive import renders and clears the independent evidenced bottleneck se
   assert.doesNotMatch(descendantText(evidencedBottleneck), /1800000|15000000|SYN-QR-001/);
   assert.equal(qualityReport.children.length, 0);
   assert.equal(doc.getElementById("evidence-drilldown"), null);
+});
+
+test("positive import renders and clears recommendation cards after evidenced bottlenecks", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const filename = "01_positive.csv";
+  const csv = fs.readFileSync(path.join(qualityFixtures, filename), "utf8");
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "recommendation cards analysis");
+
+  const report = await buildQualityReportFromText(csv, { filename, acceptTimeAlias: false });
+  const expected = buildRecommendationCardsFromReport(report);
+  const results = get(doc, "results");
+  const qualityReport = get(doc, "quality-report");
+  const evidencedBottleneck = get(doc, "evidence-bottleneck");
+  const recommendationCards = get(doc, "recommendation-cards");
+  const exportSection = get(doc, "export-json").parentNode.parentNode;
+  assert.equal(results.hidden, false);
+  assert.equal(recommendationCards.parentNode, results);
+  assert.equal(
+    results.children.indexOf(recommendationCards),
+    results.children.indexOf(evidencedBottleneck) + 1,
+  );
+  assert.ok(results.children.indexOf(recommendationCards) < results.children.indexOf(exportSection));
+
+  const statusText = descendantText(get(doc, "recommendation-cards-status"));
+  assert.match(statusText, /待人审草案 \/ 未批准/);
+  assert.match(statusText, /无因果证据，不承诺可节省工时或成本/);
+  assert.match(statusText, /批准前只显示草案，不调用系统工具/);
+  assert.match(statusText, /未应用客户约束/);
+  assert.match(statusText, /未应用现行规则/);
+  const listText = descendantText(get(doc, "recommendation-cards-list"));
+  assert.match(listText, /待访谈问题卡 \/ 资料不足/);
+  assert.match(listText, /case_id: SYN-QR-001/);
+  assert.match(listText, /elapsed_ms: 1800000/);
+  assert.match(listText, /elapsed_ms: 15000000/);
+  for (const evidence of expected.cards.flatMap((card) => card.evidence)) {
+    assert.match(listText, new RegExp(`case_id: ${evidence.case_id}`));
+    assert.match(listText, new RegExp(`from_record_index: ${evidence.from_record_index}`));
+    assert.match(listText, new RegExp(`to_record_index: ${evidence.to_record_index}`));
+    assert.match(listText, new RegExp(`from_evidence: ${evidence.from_evidence}`));
+    assert.match(listText, new RegExp(`to_evidence: ${evidence.to_evidence}`));
+    assert.match(listText, new RegExp(`elapsed_ms: ${evidence.elapsed_ms}`));
+  }
+  assert.equal(qualityReport.querySelector("pre").textContent.split("\n").length, 14);
+  assert.ok(get(doc, "evidence-bottleneck"));
+
+  get(doc, "clear-session").dispatch("click");
+  assert.equal(results.hidden, true);
+  assert.equal(recommendationCards.children.length, 0);
+  assert.doesNotMatch(descendantText(recommendationCards), /1800000|15000000|SYN-QR-001/);
+  assert.equal(evidencedBottleneck.children.length, 0);
+  assert.equal(qualityReport.children.length, 0);
 });
 
 test("quality report drilldown marks simultaneous events as partial order without invented edges", async (t) => {
