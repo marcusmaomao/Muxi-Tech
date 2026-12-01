@@ -19,6 +19,7 @@ import {
 } from "./engine.js";
 import { buildQualityReportFromText } from "./quality-report.js";
 import { buildEvidenceDrilldownFromReport } from "./evidence-drilldown.js";
+import { buildBottleneckAnalysisFromReport } from "./bottleneck-analysis.js";
 
 export const SESSION_GRANT_ERRORS = Object.freeze({
   missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
@@ -272,6 +273,7 @@ export function mountEvidenceBox(doc, env) {
   const shaStatus = h("p", { id: "sha256-status", class: "mono", text: "尚未计算。" });
   const inputKind = h("p", { id: "input-kind", text: "尚未载入。" });
   const qualityReport = h("section", { id: "quality-report", class: "wrap section" });
+  const evidenceBottleneck = h("section", { id: "evidence-bottleneck", class: "wrap section" });
   const reportPreview = h("pre", { id: "report-preview", class: "mono" });
   reportPreview.hidden = true;
 
@@ -302,6 +304,7 @@ export function mountEvidenceBox(doc, env) {
     ]),
     h("div", { class: "wrap" }, [theater]),
     qualityReport,
+    evidenceBottleneck,
     h("section", { class: "wrap section" }, [
       h("p", { class: "index", text: "06  导出" }),
       h("h2", { text: "报告留在本机" }),
@@ -637,6 +640,7 @@ export function mountEvidenceBox(doc, env) {
     buildProposal();
     updatePlaybackLabels();
     renderQualityReport();
+    renderEvidenceBottleneck();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
   }
 
@@ -662,6 +666,79 @@ export function mountEvidenceBox(doc, env) {
       h("h2", { text: "质量报告" }),
       h("pre", { class: "mono", text: fields.map(([key, value]) => `${key}: ${String(value)}`).join("\n") }),
       renderEvidenceDrilldown(report),
+    );
+  }
+
+  function renderEvidenceBottleneck() {
+    const report = state.qualityReport;
+    const analysis = buildBottleneckAnalysisFromReport(report);
+    const statusNode = h("div", {
+      id: "evidence-bottleneck-status",
+      class: "detail",
+    }, [
+      h("p", { text: analysis.elapsed_claim.calendar_note }),
+      h("p", { text: analysis.elapsed_claim.not_labor_hours_note }),
+      h("p", { text: analysis.elapsed_claim.not_causal_note }),
+    ]);
+    const intervalsNode = h("div", {
+      id: "evidence-bottleneck-intervals",
+      class: "cases",
+    });
+    for (const interval of analysis.intervals) {
+      const samples = h("div", { class: "detail" });
+      for (const sample of interval.samples) {
+        samples.append(h("pre", {
+          class: "mono",
+          text: [
+            `case_id: ${sample.case_id}`,
+            `from_record_index: ${sample.from_record_index}`,
+            `to_record_index: ${sample.to_record_index}`,
+            `from_timestamp: ${sample.from_timestamp}`,
+            `to_timestamp: ${sample.to_timestamp}`,
+            `from_evidence: ${sample.from_evidence}`,
+            `to_evidence: ${sample.to_evidence}`,
+            `from_source: ${sample.from_source}`,
+            `to_source: ${sample.to_source}`,
+            `from_role: ${sample.from_role}`,
+            `to_role: ${sample.to_role}`,
+            `elapsed_ms: ${sample.elapsed_ms}`,
+          ].join("\n"),
+        }));
+      }
+      intervalsNode.append(h("div", { class: "case" }, [
+        h("h3", { text: `${interval.from_activity} → ${interval.to_activity}` }),
+        h("p", {
+          class: "mono",
+          text: `sampleCount: ${interval.sampleCount}；denominator: ${interval.denominator}；min_ms: ${interval.min_ms}；median_ms: ${interval.median_ms}；p90_ms: ${interval.p90_ms}；max_ms: ${interval.max_ms}`,
+        }),
+        samples,
+      ]));
+    }
+    if (analysis.intervals.length === 0) {
+      intervalsNode.append(h("p", { text: "没有可证等待样本。" }));
+    }
+
+    const gapsNode = h("div", {
+      id: "evidence-bottleneck-gaps",
+      class: "detail",
+    });
+    for (const item of analysis.gaps_and_counterevidence) {
+      const intervalLabel = item.from_activity == null
+        ? ""
+        : `；${item.from_activity} → ${item.to_activity}`;
+      const caseLabel = item.case_id == null ? "" : `；case_id: ${item.case_id}`;
+      gapsNode.append(h("p", {
+        class: "mono",
+        text: `${item.kind}: ${item.note}${caseLabel}${intervalLabel}`,
+      }));
+    }
+
+    evidenceBottleneck.replaceChildren(
+      h("h2", { text: "证据化等待区间" }),
+      statusNode,
+      intervalsNode,
+      h("h3", { text: "反证与缺口" }),
+      gapsNode,
     );
   }
 
@@ -1237,6 +1314,7 @@ export function mountEvidenceBox(doc, env) {
     tbody.replaceChildren();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
     qualityReport.replaceChildren();
+    evidenceBottleneck.replaceChildren();
     results.hidden = true;
     exportJson.disabled = true;
     exportCsv.disabled = true;
