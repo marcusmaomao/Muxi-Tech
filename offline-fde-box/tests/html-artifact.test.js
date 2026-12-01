@@ -135,7 +135,16 @@ test("the built HTML includes the in-memory session grant gate and explicit revo
   assert.match(html, /file_not_on_grant_list: "所选文件不在当前会话允许名单中。"/);
   assert.match(html, /session_grant_revoked: "会话文件范围许可已撤销，不能再读取。"/);
   assert.doesNotMatch(html, /已获数据责任人授权/);
-  assert.doesNotMatch(html, /expires_at/);
+  const grantParser = html.slice(
+    html.indexOf("function parseSessionGrantNames"),
+    html.indexOf("function createSessionGrantGate"),
+  );
+  const grantGate = html.slice(
+    html.indexOf("function createSessionGrantGate"),
+    html.indexOf("function autoplayAllowed"),
+  );
+  assert.doesNotMatch(grantParser, /expires_at/);
+  assert.doesNotMatch(grantGate, /expires_at/);
   assert.doesNotMatch(html, /document\.cookie/);
 });
 
@@ -164,6 +173,7 @@ test("source files do not call the network, persist session grants, or interpola
     "src/bottleneck-analysis.js",
     "scripts/build-html.mjs",
     "src/recommendation-cards.js",
+    "src/controlled-export.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
@@ -230,6 +240,25 @@ test("UI source and artifact wire the independent recommendation cards section",
   const html = buildHtml();
   assert.match(html, /function buildRecommendationCardsFromReport\(report, options = \{\}\)/);
   assert.match(html, /buildRecommendationCardsFromReport\(state\.qualityReport\)/);
+  assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
+});
+
+test("UI source and artifact wire the independent controlled export section", () => {
+  const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.match(source, /import \{ buildControlledExportFromReport \} from "\.\/controlled-export\.js";/);
+  for (const id of [
+    "controlled-export",
+    "controlled-export-status",
+    "controlled-export-preview",
+    "controlled-export-gate",
+  ]) assert.match(source, new RegExp(`id: "${id}"`));
+  assert.match(source, /renderRecommendationCards\(\);\s*renderControlledExport\(\);/);
+
+  const html = buildHtml();
+  assert.match(html, /function buildControlledExportFromReport\(report, options = \{\}\)/);
+  assert.match(html, /07  受控导出/);
+  assert.match(html, /无法技术保证已离箱副本远程擦除/);
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
   assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
 });

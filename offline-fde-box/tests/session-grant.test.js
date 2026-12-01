@@ -686,3 +686,65 @@ test("quality report drilldown labels a single determined event as unable to rec
   assert.match(get(doc, "evidence-drilldown-status").textContent, /无法重建完整流程/);
   assert.match(descendantText(get(doc, "evidence-drilldown-detail")), /边（0）/);
 });
+
+test("successful import mounts the default-denied controlled export after local export and clearing removes it", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const initialControlledExport = get(doc, "controlled-export");
+  assert.equal(get(doc, "controlled-export-status").parentNode, initialControlledExport);
+  assert.equal(get(doc, "controlled-export-preview").parentNode, initialControlledExport);
+  assert.equal(get(doc, "controlled-export-gate").parentNode, initialControlledExport);
+  const filename = "01_positive.csv";
+  const csv = fs.readFileSync(path.join(qualityFixtures, filename), "utf8");
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "controlled export analysis");
+
+  const results = get(doc, "results");
+  const recommendationCards = get(doc, "recommendation-cards");
+  const exportSection = get(doc, "export-json").parentNode.parentNode;
+  const controlledExport = get(doc, "controlled-export");
+  assert.equal(controlledExport.parentNode, results);
+  assert.ok(results.children.indexOf(recommendationCards) < results.children.indexOf(exportSection));
+  assert.ok(results.children.indexOf(exportSection) < results.children.indexOf(controlledExport));
+  assert.equal(get(doc, "export-json").parentNode.parentNode, exportSection);
+  assert.equal(exportSection.querySelector("#report-preview"), get(doc, "report-preview"));
+
+  const statusText = descendantText(get(doc, "controlled-export-status"));
+  const previewText = descendantText(get(doc, "controlled-export-preview"));
+  const gateText = descendantText(get(doc, "controlled-export-gate"));
+  assert.match(statusText, /package_hash: [0-9a-f]{64}/);
+  assert.match(previewText, /quality_report_summary/);
+  assert.match(gateText, /拒绝|export_forbidden|approval_missing/);
+  assert.match(gateText, /无法技术保证已离箱副本远程擦除/);
+  assert.doesNotMatch(gateText, /已放行|exported\s*===\s*true/);
+
+  get(doc, "clear-session").dispatch("click");
+  assert.equal(results.hidden, true);
+  assert.equal(controlledExport.children.length, 0);
+  const clearedText = descendantText(controlledExport);
+  assert.doesNotMatch(clearedText, /package_hash|quality_report_summary|无法技术保证已离箱副本远程擦除|SYN-QR-001/);
+});
+
+test("rejected analysis preserves the existing error and never renders controlled export release state", async (t) => {
+  const { doc, control, restore } = mount();
+  t.after(restore);
+  const filename = "invalid.csv";
+  const csv = "not,a,valid,event,file\n";
+  const expectedError = analyzeCsvText(csv).errors.map((item) => item.message).join("\n");
+
+  enableGrant(doc, filename);
+  selectFile(doc, { name: filename, size: Buffer.byteLength(csv), text: csv });
+  confirmAndImport(doc);
+  ControlledFileReader.instances.at(-1).succeed();
+  await waitFor(() => control.getState().has_analysis, "rejected controlled export analysis");
+
+  assert.equal(get(doc, "results").hidden, true);
+  assert.equal(get(doc, "error-box").textContent, expectedError);
+  const controlledExport = get(doc, "controlled-export");
+  assert.equal(controlledExport.children.length, 0);
+  assert.doesNotMatch(descendantText(controlledExport), /已放行|exported\s*===\s*true/);
+});
