@@ -22,6 +22,7 @@ import { buildEvidenceDrilldownFromReport } from "./evidence-drilldown.js";
 import { buildBottleneckAnalysisFromReport } from "./bottleneck-analysis.js";
 import { buildRecommendationCardsFromReport } from "./recommendation-cards.js";
 import { buildControlledExportFromReport } from "./controlled-export.js";
+import { applyColumnMapping } from "./column-mapping.js";
 
 export const SESSION_GRANT_ERRORS = Object.freeze({
   missing_session_grant: "没有有效的会话文件范围许可，不能读取文件。",
@@ -109,6 +110,8 @@ export function mountEvidenceBox(doc, env) {
     pending: null,
     analysis: null,
     qualityReport: null,
+    declared_required_activities: [],
+    columnMappingAudit: null,
     meta: null,
     sha: null,
     highlight: new Set(),
@@ -191,6 +194,25 @@ export function mountEvidenceBox(doc, env) {
   const grantStatus = h("p", { id: "session-grant-status", class: "mono", text: "grant_id：—；状态：无许可" });
   const checkbox = h("input", { id: "confirm-rights", type: "checkbox" });
   const acceptTimeAlias = h("input", { id: "accept-time-alias", type: "checkbox" });
+  const declaredActivitiesInput = h("input", {
+    id: "declared-required-activities",
+    type: "text",
+    spellcheck: "false",
+    placeholder: "例如：inquiry_received,review_started,review_completed",
+  });
+  const processTotalInput = h("input", {
+    id: "process-population",
+    type: "text",
+    inputmode: "numeric",
+    spellcheck: "false",
+    placeholder: "大于 0 的整数（可选）",
+  });
+  const columnMappingJson = h("textarea", {
+    id: "column-mapping-json",
+    rows: "6",
+    spellcheck: "false",
+    placeholder: '{"单号":"case_id","活动":"activity","时间":"timestamp","角色":"role","来源":"source","证据":"evidence"}',
+  });
   const importButton = h("button", { id: "import-button", type: "button", text: "确认并导入", disabled: "disabled" });
   const clearButton = h("button", { id: "clear-session", class: "secondary", type: "button", text: "清除本会话" });
   const choice = h("p", { id: "choice-line", text: "尚未选择文件，也没有准备样本。内容尚未读取。" });
@@ -208,6 +230,17 @@ export function mountEvidenceBox(doc, env) {
       grantNames,
       h("div", { class: "actions" }, [enableGrant, revokeGrant]),
       grantStatus,
+    ]),
+    h("div", { class: "grid-2" }, [
+      h("label", {}, [
+        h("span", { text: "声明必需活动（可选，逗号分隔）" }),
+        declaredActivitiesInput,
+      ]),
+      h("label", {}, [h("span", { text: "流程总体案数（可选）" }), processTotalInput]),
+    ]),
+    h("div", {}, [
+      h("label", {}, [h("span", { text: "显式列映射 JSON（可选：源列名／源键 → 标准字段）" }), columnMappingJson]),
+      h("p", { text: "不填时原文直通；填写时只使用明确映射的六个标准字段，不猜测列名。" }),
     ]),
     h("label", { class: "check" }, [acceptTimeAlias, h("span", { text: "将输入列 time 映射为 timestamp（默认关闭）" })]),
     h("label", { class: "check" }, [checkbox, h("span", { text: "我有权在这一次导入中使用所选内容。确认只留在当前页面内存里；清除后，或下一次导入前，都要重新确认。" })]),
@@ -274,6 +307,7 @@ export function mountEvidenceBox(doc, env) {
   const exportCsv = h("button", { id: "export-csv", class: "secondary", type: "button", text: "下载消毒后的 CSV", disabled: "disabled" });
   const shaStatus = h("p", { id: "sha256-status", class: "mono", text: "尚未计算。" });
   const inputKind = h("p", { id: "input-kind", text: "尚未载入。" });
+  const columnMappingAudit = h("section", { id: "column-mapping-audit", class: "wrap section" });
   const qualityReport = h("section", { id: "quality-report", class: "wrap section" });
   const evidenceBottleneck = h("section", { id: "evidence-bottleneck", class: "wrap section" });
   const recommendationCards = h("section", { id: "recommendation-cards", class: "wrap section" });
@@ -290,6 +324,11 @@ export function mountEvidenceBox(doc, env) {
   );
   const reportPreview = h("pre", { id: "report-preview", class: "mono" });
   reportPreview.hidden = true;
+  const localExportBoundary = h("p", {
+    id: "local-export-boundary",
+    class: "proposal-note",
+    text: "仅本机工作副本，不等于已批准外传（受控外传请见 07 受控导出）",
+  });
 
   results.append(
     h("section", { class: "wrap section" }, [
@@ -317,12 +356,14 @@ export function mountEvidenceBox(doc, env) {
       bottleneck,
     ]),
     h("div", { class: "wrap" }, [theater]),
+    columnMappingAudit,
     qualityReport,
     evidenceBottleneck,
     recommendationCards,
     h("section", { class: "wrap section" }, [
       h("p", { class: "index", text: "06  导出" }),
       h("h2", { text: "报告留在本机" }),
+      localExportBoundary,
       h("div", { class: "actions" }, [exportJson, exportCsv]),
       h("p", { text: "SHA-256 只在 crypto.subtle 可用时计算。不可用就写 unavailable，不另造一个哈希。" }),
       shaStatus,
@@ -457,6 +498,60 @@ export function mountEvidenceBox(doc, env) {
     setStatus("读取失败。");
   }
 
+  function readImportConfiguration() {
+    const declared = declaredActivitiesInput.value
+      .split(",")
+      .map((activity) => activity.trim())
+      .filter(Boolean);
+    const processTotalText = processTotalInput.value.trim();
+    let processTotal = null;
+    if (processTotalText) {
+      if (!/^[1-9][0-9]*$/.test(processTotalText)) {
+        return {
+          ok: false,
+          code: "invalid_process_population",
+          message: "流程总体案数必须是大于 0 的有限整数，不能包含小数、符号、前导零、科学计数法或数字内空格。",
+        };
+      }
+      processTotal = Number(processTotalText);
+      if (!Number.isFinite(processTotal) || !Number.isInteger(processTotal) || processTotal <= 0) {
+        return {
+          ok: false,
+          code: "invalid_process_population",
+          message: "流程总体案数必须是大于 0 的有限整数。",
+        };
+      }
+    }
+
+    const mappingText = columnMappingJson.value.trim();
+    let mapping = null;
+    if (mappingText) {
+      try {
+        mapping = JSON.parse(mappingText);
+      } catch {
+        return { ok: false, code: "invalid_mapping", message: "列映射 JSON 无法解析，请填写有效的 JSON 对象。" };
+      }
+      if (mapping === null || typeof mapping !== "object" || Array.isArray(mapping)) {
+        return { ok: false, code: "invalid_mapping", message: "列映射必须是普通 JSON 对象。" };
+      }
+    }
+    return {
+      ok: true,
+      declared_required_activities: declared,
+      process_population: processTotal,
+      mapping,
+    };
+  }
+
+  function rejectConfiguredImport(code, message) {
+    clearResultsDom();
+    results.hidden = true;
+    errorBox.textContent = `${code}：${message}`;
+    checkbox.checked = false;
+    syncImportButton();
+    setStatus("导入被拒绝。请修正导入配置后重试。");
+  }
+
   async function onImport() {
     if (!checkbox.checked || !state.pending) return;
     const acceptTimeAliasOption = acceptTimeAlias.checked === true;
@@ -471,18 +566,39 @@ export function mountEvidenceBox(doc, env) {
       return;
     }
     const grantId = grantCheck.grant.grant_id;
+    const importConfiguration = readImportConfiguration();
+    if (!importConfiguration.ok) {
+      rejectConfiguredImport(importConfiguration.code, importConfiguration.message);
+      return;
+    }
     stopPlayback();
     errorBox.textContent = "";
     setStatus("正在读取。");
     try {
       const loaded = await loadPending(pending, token, grantId);
       if (!loaded || !importIsCurrent(token, grantId, filename)) return;
+      let mappingResult = {
+        ok: true,
+        text: loaded.text,
+        mapping_applied: false,
+        mapping_audit: null,
+      };
+      if (!loaded.early) {
+        mappingResult = applyColumnMapping(loaded.text, importConfiguration.mapping, {
+          filename: loaded.filename,
+        });
+        if (!mappingResult.ok) {
+          rejectConfiguredImport(mappingResult.code, mappingResult.message);
+          return;
+        }
+      }
+      const textForAnalysis = mappingResult.text;
       const analysis = loaded.early || (loaded.inputKind === "embedded_sample"
-        ? analyzeCsvText(loaded.text, {
+        ? analyzeCsvText(textForAnalysis, {
           byteLength: loaded.byteLength,
           acceptTimeAlias: acceptTimeAliasOption,
         })
-        : analyzeText(loaded.text, {
+        : analyzeText(textForAnalysis, {
           byteLength: loaded.byteLength,
           filename: loaded.filename,
           bomAlreadyRemoved: loaded.bom,
@@ -492,14 +608,18 @@ export function mountEvidenceBox(doc, env) {
       if (!importIsCurrent(token, grantId, filename)) return;
       let importedQualityReport = null;
       if (analysis.ok) {
-        importedQualityReport = await buildQualityReportFromText(loaded.text, {
+        importedQualityReport = await buildQualityReportFromText(textForAnalysis, {
           filename: loaded.filename,
           acceptTimeAlias: Boolean(acceptTimeAliasOption),
+          declared_required_activities: importConfiguration.declared_required_activities,
+          process_population: importConfiguration.process_population,
         });
         if (!importIsCurrent(token, grantId, filename)) return;
       }
       state.analysis = analysis;
       state.qualityReport = importedQualityReport;
+      state.declared_required_activities = [...importConfiguration.declared_required_activities];
+      state.columnMappingAudit = mappingResult.mapping_audit;
       state.sha = sha;
       state.meta = {
         filename: loaded.filename,
@@ -620,11 +740,9 @@ export function mountEvidenceBox(doc, env) {
 
   function renderAnalysis() {
     const analysis = state.analysis;
+    clearResultsDom();
     exportJson.disabled = false;
     exportCsv.disabled = !(analysis && analysis.rows && analysis.rows.length);
-    inputKind.textContent = state.meta.inputKind === "embedded_sample"
-      ? `当前载入：内嵌合成样本（${state.meta.filename}）。`
-      : `当前载入：用户选择的本地文件（${state.meta.filename}）。这不是合成样本徽章。`;
     if (String(state.meta.byteSource || "").includes("not read")) {
       choice.textContent = `已选择 ${state.meta.filename}（${state.meta.byteLength} 字节）。内容未读取。`;
     } else if (state.meta.inputKind === "embedded_sample") {
@@ -632,17 +750,18 @@ export function mountEvidenceBox(doc, env) {
     } else {
       choice.textContent = `已读取 ${state.meta.filename}（${state.meta.byteLength} 字节）。确认已消耗，再次导入需要重新确认。`;
     }
-    shaStatus.textContent = state.sha && state.sha.status === "computed"
-      ? state.sha.hex
-      : `unavailable（不可用）${state.sha && state.sha.reason ? `：${state.sha.reason}` : ""}`;
-    reportPreview.hidden = true;
-    reportPreview.textContent = "";
     if (!analysis.ok) {
       results.hidden = true;
       errorBox.textContent = analysis.errors.map((item) => item.message).join("\n");
       return;
     }
     errorBox.textContent = "";
+    inputKind.textContent = state.meta.inputKind === "embedded_sample"
+      ? `当前载入：内嵌合成样本（${state.meta.filename}）。`
+      : `当前载入：用户选择的本地文件（${state.meta.filename}）。这不是合成样本徽章。`;
+    shaStatus.textContent = state.sha && state.sha.status === "computed"
+      ? state.sha.hex
+      : `unavailable（不可用）${state.sha && state.sha.reason ? `：${state.sha.reason}` : ""}`;
     results.hidden = false;
     renderSummary();
     renderStatements();
@@ -655,11 +774,36 @@ export function mountEvidenceBox(doc, env) {
     buildObserved();
     buildProposal();
     updatePlaybackLabels();
+    renderColumnMappingAudit();
     renderQualityReport();
     renderEvidenceBottleneck();
     renderRecommendationCards();
     renderControlledExport();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+  }
+
+  function renderColumnMappingAudit() {
+    const audit = state.columnMappingAudit;
+    if (!audit) {
+      columnMappingAudit.replaceChildren();
+      return;
+    }
+    const mappings = audit.mapping_table
+      .map((entry) => `${entry.source} -> ${entry.target}`)
+      .join("\n");
+    columnMappingAudit.replaceChildren(
+      h("h2", { text: "列映射摘要" }),
+      h("pre", {
+        class: "mono",
+        text: [
+          `input_format: ${audit.input_format}`,
+          `source_header_sha256: ${audit.source_header_sha256}`,
+          `unmapped_columns: ${audit.unmapped_columns.join(", ") || "（无）"}`,
+          "mapping_table:",
+          mappings,
+        ].join("\n"),
+      }),
+    );
   }
 
   function renderQualityReport() {
@@ -680,11 +824,22 @@ export function mountEvidenceBox(doc, env) {
       ["elapsed_claim.labor_hours", report.elapsed_claim.labor_hours],
       ["elapsed_claim.benefit", report.elapsed_claim.benefit],
     ];
-    qualityReport.replaceChildren(
+    const children = [
       h("h2", { text: "质量报告" }),
       h("pre", { class: "mono", text: fields.map(([key, value]) => `${key}: ${String(value)}`).join("\n") }),
-      renderEvidenceDrilldown(report),
-    );
+      h("p", {
+        id: "process-population-summary",
+        text: `流程总体案数：${report.coverage.process_population == null ? "未提供" : report.coverage.process_population}`,
+      }),
+    ];
+    if (!state.declared_required_activities.length) {
+      children.push(h("p", {
+        id: "completeness-note",
+        text: "未提供声明必需活动，完整性未检验",
+      }));
+    }
+    children.push(renderEvidenceDrilldown(report));
+    qualityReport.replaceChildren(...children);
   }
 
   function renderEvidenceBottleneck() {
@@ -1440,14 +1595,8 @@ export function mountEvidenceBox(doc, env) {
     }
   }
 
-  function discardImportedState() {
+  function clearResultsDom() {
     stopPlayback();
-    if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
-    state.lastUrl = null;
-    state.analysis = null;
-    state.qualityReport = null;
-    state.meta = null;
-    state.sha = null;
     state.highlight = new Set();
     state.cursor = 0;
     state.proposalCursor = 0;
@@ -1455,21 +1604,54 @@ export function mountEvidenceBox(doc, env) {
     state.proposalNodes = [];
     state.progress = null;
     state.viewGeneration += 1;
+    summary.replaceChildren();
+    statements.replaceChildren();
+    chips.replaceChildren();
+    caseFilter.replaceChildren();
+    caseFilter.value = "";
+    flagFilter.replaceChildren();
+    flagFilter.value = "";
+    flaggedOnly.checked = false;
+    textFilter.value = "";
+    const visibleCount = filters.querySelector("#visible-count");
+    if (visibleCount) visibleCount.textContent = "";
+    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+    tbody.replaceChildren();
+    caseList.replaceChildren();
+    bottleneck.replaceChildren();
+    theaterCase.replaceChildren();
+    theaterCase.value = "";
     observedStage.replaceChildren();
     proposalStage.replaceChildren();
-    tbody.replaceChildren();
-    detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
+    observedLabel.textContent = "";
+    proposalLabel.textContent = "";
+    playButton.textContent = "播放";
+    playButton.setAttribute("aria-pressed", "false");
+    columnMappingAudit.replaceChildren();
     qualityReport.replaceChildren();
     evidenceBottleneck.replaceChildren();
     recommendationCards.replaceChildren();
     controlledExport.replaceChildren();
-    results.hidden = true;
-    exportJson.disabled = true;
-    exportCsv.disabled = true;
     reportPreview.hidden = true;
     reportPreview.textContent = "";
     shaStatus.textContent = "尚未计算。";
     inputKind.textContent = "尚未载入。";
+  }
+
+  function discardImportedState() {
+    stopPlayback();
+    if (state.lastUrl) URL.revokeObjectURL(state.lastUrl);
+    state.lastUrl = null;
+    state.analysis = null;
+    state.qualityReport = null;
+    state.declared_required_activities = [];
+    state.columnMappingAudit = null;
+    state.meta = null;
+    state.sha = null;
+    clearResultsDom();
+    results.hidden = true;
+    exportJson.disabled = true;
+    exportCsv.disabled = true;
   }
 
   function clearSession() {
@@ -1481,10 +1663,9 @@ export function mountEvidenceBox(doc, env) {
     grantNames.value = "";
     checkbox.checked = false;
     acceptTimeAlias.checked = false;
-    textFilter.value = "";
-    flaggedOnly.checked = false;
-    caseFilter.value = "";
-    flagFilter.value = "";
+    declaredActivitiesInput.value = "";
+    processTotalInput.value = "";
+    columnMappingJson.value = "";
     syncImportButton();
     syncGrantDisplay();
     errorBox.textContent = "";
