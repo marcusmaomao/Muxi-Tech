@@ -10,6 +10,7 @@ import {
   sha256HexBytes,
 } from "../src/session-grant.js";
 import { ingestLocalFile } from "../src/format-ingest.js";
+import { createSyntheticDemoWorkbook } from "../src/xlsx-ingest.js";
 import { mountEvidenceBox } from "../src/ui.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -216,7 +217,7 @@ test("EML skips HTML and attachments, and rejects illegal transfer encoding", ()
   assert.equal(invalid.reason_code, "invalid_email_encoding");
 });
 
-test("PDF, macro, legacy Office, and XLSX inputs are explicit visible rejects", () => {
+test("PDF, macro, legacy Office, binary workbooks, and invalid XLSX containers are visible rejects", () => {
   const ole = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
   const cases = [
     ["scan.pdf", bytes("plain"), "pdf_ocr_unconfigured", "OCR 未配置 / 仅支持可选中文本"],
@@ -228,7 +229,8 @@ test("PDF, macro, legacy Office, and XLSX inputs are explicit visible rejects", 
     ["legacy.xls", ole, "legacy_binary_office_rejected", "旧版二进制办公格式已拒收"],
     ["legacy.doc", ole, "legacy_binary_office_rejected", "受控环境另存"],
     ["legacy.ppt", ole, "legacy_binary_office_rejected", "UTF-8 CSV/TSV"],
-    ["book.xlsx", bytes("zip"), "xlsx_parser_not_configured", "本切片未配置工作簿解析"],
+    ["book.xlsx", bytes("zip"), "xlsx_invalid_container", "工作簿容器无效或已损坏"],
+    ["book.xlsb", bytes("binary"), "unsupported_binary_workbook", "二进制工作簿格式"],
   ];
   for (const [filename, content, reason, phrase] of cases) {
     const result = ingestLocalFile({ filename, bytes: content });
@@ -237,6 +239,13 @@ test("PDF, macro, legacy Office, and XLSX inputs are explicit visible rejects", 
     assert.equal(result.reason_code, reason, filename);
     assert.match(result.message, new RegExp(phrase), filename);
   }
+
+  const demo = createSyntheticDemoWorkbook();
+  const accepted = ingestLocalFile(demo);
+  assert.equal(accepted.accepted, true);
+  assert.equal(accepted.format, "xlsx");
+  assert.equal(accepted.reason_code, null);
+  assert.ok(accepted.normalized_text.length > 0);
 });
 
 test("EML rejects multipart part counts above the fixed read-only cap", () => {
@@ -275,7 +284,13 @@ test("format ingest returns stable accounting fields and rejects over-limit byte
 });
 
 test("new sources obey portability and module-boundary static guards", () => {
-  const files = ["src/session-grant.js", "src/format-ingest.js", "tests/grant-formats.test.js"];
+  const files = [
+    "src/session-grant.js",
+    "src/format-ingest.js",
+    "src/xlsx-ingest.js",
+    "tests/grant-formats.test.js",
+    "tests/xlsx-ingest.test.js",
+  ];
   const forbiddenPaths = ["/" + "workspace/", "/" + "Users/", "/" + "home/box/"];
   for (const relativePath of files) {
     const source = fs.readFileSync(path.join(root, relativePath), "utf8");
@@ -517,6 +532,8 @@ test("UI mounts 09 outside results after 08 and preserves its static controls ac
   assert.ok(siblings.indexOf(quoteDraft) < siblings.indexOf(formatIngest));
   assert.ok(siblings.indexOf(formatIngest) < siblings.indexOf(future));
   assert.match(uiText(formatIngest), /09  格式只读接入/);
+  assert.doesNotMatch(uiText(formatIngest), /XLSX 在本切片走明确拒收路径/);
+  assert.match(uiText(formatIngest), /无宏 \.xlsx 可只读预览/);
   assert.match(output.textContent, /尚未接入/);
   for (const id of ["format-example-pdf", "format-example-macro", "format-example-legacy", "format-example-xlsx"]) assert.ok(uiGet(doc, id));
 
@@ -531,10 +548,35 @@ test("UI mounts 09 outside results after 08 and preserves its static controls ac
 
   uiGet(doc, "session-grant-names").value = "events.csv";
   uiGet(doc, "enable-session-grant").dispatch("click");
+  const grantBeforeDemo = control.getState().grant;
   uiGet(doc, "format-example-xlsx").dispatch("click");
+  assert.match(uiText(output), /工作簿已只读解析/);
+  assert.match(uiText(output), /工作表/);
+  assert.match(uiGet(doc, "format-ingest-preview").textContent, /case_id/);
+  assert.equal(control.getState().has_analysis, false);
+  assert.equal(results.hidden, true);
+  assert.deepEqual(control.getState().grant, grantBeforeDemo);
   uiGet(doc, "revoke-session-grant").dispatch("click");
   assert.match(output.textContent, /尚未接入/);
   assert.ok(uiGet(doc, "format-example-xlsx"));
+});
+
+test("UI routes an authorized XLSX table into analysis while binding the original workbook hash", async (t) => {
+  const { doc, control, restore } = mountFormatUi();
+  t.after(restore);
+  const demo = createSyntheticDemoWorkbook();
+  uiGet(doc, "session-grant-names").value = demo.filename;
+  uiGet(doc, "enable-session-grant").dispatch("click");
+  uiSelectFile(doc, { name: demo.filename, size: demo.bytes.byteLength });
+  uiConfirmImport(doc);
+  assert.equal(GrantFormatFileReader.reads, 1);
+  GrantFormatFileReader.instances.at(-1).succeedBytes(demo.bytes);
+  await uiWaitFor(() => control.getState().has_analysis, "authorized XLSX analysis");
+
+  assert.equal(control.getState().has_analysis, true);
+  assert.equal(control.getState().bound_file_sha256, sha256HexBytes(demo.bytes));
+  assert.equal(uiGet(doc, "results").hidden, false);
+  assert.match(uiText(uiGet(doc, "format-ingest-output")), /工作簿已只读解析/);
 });
 
 test("UI rejects PDF after a granted read without entering analysis or controlled-export state", async (t) => {

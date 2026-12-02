@@ -186,6 +186,7 @@ test("source files do not call the network, persist session grants, or interpola
     "src/column-mapping.js",
     "src/quote-draft.js",
     "src/session-grant.js",
+    "src/xlsx-ingest.js",
     "src/format-ingest.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
@@ -193,6 +194,21 @@ test("source files do not call the network, persist session grants, or interpola
     const text = fs.readFileSync(path.join(root, file), "utf8");
     for (const token of banned) assert.equal(text.includes(token), false, `${file} contains ${token}`);
   }
+});
+
+test("artifact wires XLSX ingest between the session grant and format modules", () => {
+  const html = buildHtml();
+  const grantIndex = html.indexOf("function createSessionGrantGate");
+  const xlsxIndex = html.indexOf("function ingestXlsxWorkbook");
+  const formatIndex = html.indexOf("function formatBase");
+  const uiIndex = html.indexOf("function mountEvidenceBox");
+  assert.ok(grantIndex >= 0);
+  assert.ok(grantIndex < xlsxIndex);
+  assert.ok(xlsxIndex < formatIndex);
+  assert.ok(formatIndex < uiIndex);
+  assert.doesNotMatch(html, /XLSX 在本切片走明确拒收路径/);
+  assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
 });
 
 test("UI source wires the quality report builder to the current successful import", () => {

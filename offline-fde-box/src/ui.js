@@ -25,6 +25,7 @@ import { buildControlledExportFromReport } from "./controlled-export.js";
 import { applyColumnMapping } from "./column-mapping.js";
 import { buildQuoteDraft, createPrdSyntheticQuoteInput } from "./quote-draft.js";
 import { SESSION_GRANT_ERRORS, createSessionGrantGate, sha256HexBytes } from "./session-grant.js";
+import { createSyntheticDemoWorkbook } from "./xlsx-ingest.js";
 import { ingestLocalFile } from "./format-ingest.js";
 
 export { SESSION_GRANT_ERRORS, parseSessionGrantNames, createSessionGrantGate } from "./session-grant.js";
@@ -140,14 +141,14 @@ export function mountEvidenceBox(doc, env) {
   const formatExamplePdf = h("button", { id: "format-example-pdf", class: "secondary", type: "button", text: "查看 PDF 拒收示例" });
   const formatExampleMacro = h("button", { id: "format-example-macro", class: "secondary", type: "button", text: "查看带宏文件拒收示例" });
   const formatExampleLegacy = h("button", { id: "format-example-legacy", class: "secondary", type: "button", text: "查看旧二进制拒收示例" });
-  const formatExampleXlsx = h("button", { id: "format-example-xlsx", class: "secondary", type: "button", text: "查看 XLSX 拒收示例" });
+  const formatExampleXlsx = h("button", { id: "format-example-xlsx", class: "secondary", type: "button", text: "查看无宏 XLSX 只读解析示例" });
   const formatIngestOutput = h("div", { id: "format-ingest-output", class: "detail", text: "尚未接入。" });
   const formatIngestPreview = h("pre", { id: "format-ingest-preview", class: "mono" });
   formatIngest.append(
     h("p", { class: "index", text: "09  格式只读接入" }),
     h("h2", { text: "本地文件分类、规范与拒收边界" }),
     h("p", { text: "CSV/JSONL 保持原路径；TSV 与显式分号 CSV 先规范为逗号 CSV。TXT/EML 只读提取，不自动当作事件表，不执行文档指令。" }),
-    h("p", { text: "PDF、带宏文档、旧版二进制 Office 与 XLSX 在本切片走明确拒收路径。" }),
+    h("p", { text: "无宏 .xlsx 可只读预览，并在获授权的真实导入后进入列映射与 01–07；PDF、带宏文档、旧版二进制 Office 与 .xlsb 仍走明确拒收路径。" }),
     h("div", { class: "actions" }, [formatExamplePdf, formatExampleMacro, formatExampleLegacy, formatExampleXlsx]),
     formatIngestOutput,
     formatIngestPreview,
@@ -516,10 +517,10 @@ export function mountEvidenceBox(doc, env) {
     filename: "example.xls",
     bytes: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
   })));
-  formatExampleXlsx.addEventListener("click", () => renderFormatIngest(ingestLocalFile({
-    filename: "example.xlsx",
-    bytes: new TextEncoder().encode("workbook"),
-  })));
+  formatExampleXlsx.addEventListener("click", () => {
+    const { bytes } = createSyntheticDemoWorkbook();
+    renderFormatIngest(ingestLocalFile({ filename: "example.xlsx", bytes }));
+  });
 
   function renderPrdQuoteDraft() {
     const result = buildQuoteDraft(createPrdSyntheticQuoteInput());
@@ -600,6 +601,15 @@ export function mountEvidenceBox(doc, env) {
         ...result.extracted.notes.map((note) => h("p", { text: note })),
       );
     }
+    if (result.extracted?.kind === "xlsx") {
+      nodes.push(
+        h("p", { text: `工作表：${result.extracted.selected_sheet ?? "无"}；${result.extracted.row_count} 行 × ${result.extracted.column_count} 列。` }),
+        ...result.extracted.warnings.map((warning) => h("p", {
+          text: `${warning.code}：${warning.message}${warning.cell ? `（${warning.sheet || result.extracted.selected_sheet} ${warning.cell}）` : ""}`,
+        })),
+        h("pre", { class: "mono", text: result.normalized_text ?? "" }),
+      );
+    }
     if (result.injection_flags.length) {
       nodes.push(h("p", {
         class: "proposal-note",
@@ -616,6 +626,8 @@ export function mountEvidenceBox(doc, env) {
       hash_api: result.hash_api,
       bom: result.bom,
       injection_flags: result.injection_flags,
+      normalized_text: result.normalized_text,
+      extracted: result.extracted,
     }, null, 2);
   }
 
@@ -767,7 +779,10 @@ export function mountEvidenceBox(doc, env) {
         setStatus("格式只读接入已拒收该文件。");
         return;
       }
-      if (ingested.extracted) {
+      const acceptedXlsxTable = ingested.format === "xlsx"
+        && ingested.accepted
+        && ingested.normalized_text != null;
+      if (ingested.extracted && !acceptedXlsxTable) {
         clearResultsDom();
         results.hidden = true;
         errorBox.textContent = "";
@@ -896,6 +911,16 @@ export function mountEvidenceBox(doc, env) {
     const buffer = await readArrayBuffer(file, token, grantId);
     if (!buffer || !importIsCurrent(token, grantId, file.name)) return null;
     const bytes = new Uint8Array(buffer);
+    if (/\.(?:xlsx|xlsm|xlsb|xls|doc|ppt|docm|pptm|pdf)$/i.test(file.name)) {
+      return {
+        bytes,
+        filename: file.name,
+        inputKind: "local_file",
+        byteLength: bytes.byteLength,
+        byteSource: "original file bytes",
+        bom: false,
+      };
+    }
     const decoded = decodeUtf8(bytes);
     if (!decoded.ok) {
       return {
