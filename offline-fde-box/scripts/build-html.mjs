@@ -32,6 +32,7 @@ export function buildHtml() {
   const sessionGrant = stripModule(fs.readFileSync(path.join(root, "src/session-grant.js"), "utf8"));
   const xlsxIngest = stripModule(fs.readFileSync(path.join(root, "src/xlsx-ingest.js"), "utf8"));
   const formatIngest = stripModule(fs.readFileSync(path.join(root, "src/format-ingest.js"), "utf8"));
+  const quoteWorkbench = stripModule(fs.readFileSync(path.join(root, "src/quote-workbench.js"), "utf8"));
   const ui = stripModule(fs.readFileSync(path.join(root, "src/ui.js"), "utf8"));
   const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
   const sample = fs.readFileSync(path.join(root, "samples/synthetic-quotation-events.csv"), "utf8");
@@ -47,6 +48,7 @@ ${quoteDraft}
 ${sessionGrant}
 ${xlsxIngest}
 ${formatIngest}
+${quoteWorkbench}
 ${ui}
 const FDE_EMBEDDED_SAMPLE_CSV = ${embedJsString(sample)};
 const FDE_EMBEDDED_SAMPLE_NAME = "synthetic-quotation-events.csv";
