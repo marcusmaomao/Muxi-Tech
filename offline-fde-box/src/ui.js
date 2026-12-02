@@ -24,6 +24,7 @@ import { buildRecommendationCardsFromReport } from "./recommendation-cards.js";
 import { buildControlledExportFromReport } from "./controlled-export.js";
 import { applyColumnMapping } from "./column-mapping.js";
 import { buildQuoteDraft, createPrdSyntheticQuoteInput } from "./quote-draft.js";
+import { parseQuoteWorkbenchInput, runQuoteWorkbench, buildQuoteWorkbenchExport, createPrdSyntheticWorkbenchTexts } from "./quote-workbench.js";
 import { SESSION_GRANT_ERRORS, createSessionGrantGate, sha256HexBytes } from "./session-grant.js";
 import { createSyntheticDemoWorkbook } from "./xlsx-ingest.js";
 import { ingestLocalFile } from "./format-ingest.js";
@@ -63,6 +64,8 @@ export function mountEvidenceBox(doc, env) {
     observedNodes: [],
     proposalNodes: [],
     viewGeneration: 0,
+    quoteWorkbenchDraft: null,
+    quoteWorkbenchFileToken: 0,
   };
 
   const h = (tag, props = {}, kids = []) => {
@@ -126,6 +129,113 @@ export function mountEvidenceBox(doc, env) {
     text: "尚未验算。",
   });
   const quoteDraftPreview = h("pre", { id: "quote-draft-preview", class: "mono" });
+  const quoteWorkbench = h("div", { id: "quote-workbench", class: "section" });
+  const quoteWorkbenchPriceList = h("textarea", {
+    id: "quote-workbench-price-list",
+    rows: "10",
+    spellcheck: "false",
+    placeholder: "完整报价 JSON，或价目 CSV",
+  });
+  const quoteWorkbenchLines = h("textarea", {
+    id: "quote-workbench-lines",
+    rows: "6",
+    spellcheck: "false",
+    placeholder: "需求行 CSV",
+  });
+  const quoteWorkbenchRules = h("textarea", {
+    id: "quote-workbench-rules",
+    rows: "8",
+    spellcheck: "false",
+    placeholder: "规则 JSON（必填，不会自动补规则）",
+  });
+  const quoteWorkbenchQuoteAt = h("input", {
+    id: "quote-workbench-quote-at",
+    type: "text",
+    spellcheck: "false",
+    placeholder: "带时区的 ISO 报价时刻",
+  });
+  const quoteWorkbenchCurrency = h("input", {
+    id: "quote-workbench-currency",
+    type: "text",
+    spellcheck: "false",
+    placeholder: "CNY",
+  });
+  const quoteWorkbenchFreightConfirmed = h("input", {
+    id: "quote-workbench-freight-confirmed",
+    type: "checkbox",
+  });
+  const quoteWorkbenchFillPrd = h("button", {
+    id: "quote-workbench-fill-prd",
+    type: "button",
+    text: "填入 PRD 合成模板",
+  });
+  const quoteWorkbenchRun = h("button", {
+    id: "quote-workbench-run",
+    type: "button",
+    text: "运行自定义报价验算",
+  });
+  const quoteWorkbenchFile = h("input", {
+    id: "quote-workbench-file",
+    type: "file",
+    accept: ".json,.csv,.txt,application/json,text/csv,text/plain",
+  });
+  const quoteWorkbenchOutput = h("div", {
+    id: "quote-workbench-output",
+    class: "detail",
+    text: "尚未运行自定义报价验算。",
+  });
+  const quoteWorkbenchLinesTable = h("div", { id: "quote-workbench-lines-table", class: "detail" });
+  const quoteWorkbenchPreview = h("pre", { id: "quote-workbench-preview", class: "mono" });
+  const quoteWorkbenchExportJson = h("button", {
+    id: "quote-workbench-export-json",
+    type: "button",
+    text: "导出 JSON 审阅稿",
+    disabled: "disabled",
+  });
+  const quoteWorkbenchExportMarkdown = h("button", {
+    id: "quote-workbench-export-markdown",
+    type: "button",
+    text: "导出 Markdown 审阅稿",
+    disabled: "disabled",
+  });
+  const quoteWorkbenchExportCsv = h("button", {
+    id: "quote-workbench-export-csv",
+    type: "button",
+    text: "导出 CSV 明细",
+    disabled: "disabled",
+  });
+  const quoteWorkbenchExportStatus = h("div", {
+    id: "quote-workbench-export-status",
+    class: "detail",
+    text: "草稿尚未就绪，导出已禁用。",
+  });
+  quoteWorkbench.append(
+    h("h3", { text: "交互式报价验算工作台" }),
+    h("p", { text: "只读载入 JSON / CSV / TXT；自定义规则必须显式提供。所有结果仍是待人审、未批准的本地草稿。" }),
+    h("label", {}, [h("span", { text: "完整 JSON 或价目 CSV" }), quoteWorkbenchPriceList]),
+    h("label", {}, [h("span", { text: "需求行 CSV" }), quoteWorkbenchLines]),
+    h("label", {}, [h("span", { text: "规则 JSON" }), quoteWorkbenchRules]),
+    h("div", { class: "grid-2" }, [
+      h("label", {}, [h("span", { text: "quote_at" }), quoteWorkbenchQuoteAt]),
+      h("label", {}, [h("span", { text: "currency" }), quoteWorkbenchCurrency]),
+    ]),
+    h("label", { class: "check" }, [
+      quoteWorkbenchFreightConfirmed,
+      h("span", { text: "freight_confirmed（运费已确认；本演示仅支持已确认自提 0.00）" }),
+    ]),
+    h("p", { text: `独立文件选择器上限 ${LIMITS.maxFileBytes} 字节；不接入 01 导入管道，不解析工作簿或 PDF。` }),
+    quoteWorkbenchFile,
+    h("div", { class: "actions" }, [quoteWorkbenchFillPrd, quoteWorkbenchRun]),
+    quoteWorkbenchOutput,
+    quoteWorkbenchLinesTable,
+    quoteWorkbenchPreview,
+    h("div", { class: "actions" }, [
+      quoteWorkbenchExportJson,
+      quoteWorkbenchExportMarkdown,
+      quoteWorkbenchExportCsv,
+    ]),
+    quoteWorkbenchExportStatus,
+  );
   quoteDraft.append(
     h("p", { class: "index", text: "08  确定性报价草稿" }),
     h("h2", { text: "规则计算的合成草稿演示" }),
@@ -136,6 +246,7 @@ export function mountEvidenceBox(doc, env) {
     h("div", { class: "actions" }, [quoteDraftPrdSample, quoteDraftBlockExamples]),
     quoteDraftOutput,
     quoteDraftPreview,
+    quoteWorkbench,
   );
   const formatIngest = h("section", { id: "format-ingest", class: "wrap section" });
   const formatExamplePdf = h("button", { id: "format-example-pdf", class: "secondary", type: "button", text: "查看 PDF 拒收示例" });
@@ -433,6 +544,7 @@ export function mountEvidenceBox(doc, env) {
       setStatus(`已启用本次页面会话的文件范围许可（${result.grant.grant_id}）。`);
     }
     syncGrantDisplay();
+    syncQuoteWorkbenchExports();
     return result;
   }
 
@@ -505,6 +617,16 @@ export function mountEvidenceBox(doc, env) {
   });
   quoteDraftPrdSample.addEventListener("click", renderPrdQuoteDraft);
   quoteDraftBlockExamples.addEventListener("click", renderQuoteDraftBlockExamples);
+  quoteWorkbenchFillPrd.addEventListener("click", fillPrdQuoteWorkbench);
+  quoteWorkbenchRun.addEventListener("click", runCustomQuoteWorkbench);
+  quoteWorkbenchFile.addEventListener("change", () => {
+    loadQuoteWorkbenchFile().catch((error) => {
+      refuseQuoteWorkbenchFile("file_read_failed", error && error.message ? String(error.message) : "本地文件读取失败。");
+    });
+  });
+  quoteWorkbenchExportJson.addEventListener("click", () => exportQuoteWorkbench("json"));
+  quoteWorkbenchExportMarkdown.addEventListener("click", () => exportQuoteWorkbench("markdown"));
+  quoteWorkbenchExportCsv.addEventListener("click", () => exportQuoteWorkbench("csv"));
   formatExamplePdf.addEventListener("click", () => renderFormatIngest(ingestLocalFile({
     filename: "example.pdf",
     bytes: new TextEncoder().encode("%PDF-1.7"),
@@ -580,10 +702,217 @@ export function mountEvidenceBox(doc, env) {
     })), null, 2);
   }
 
+  function quoteWorkbenchNow() {
+    return env && typeof env.now === "function" ? env.now() : new Date().toISOString();
+  }
+
+  function quoteWorkbenchGrantBlock() {
+    const grant = grantGate.snapshot();
+    if (!grant) return null;
+    if (grant.status === "revoked" || grant.revoked === true) {
+      return { code: "session_grant_revoked", message: "会话许可已撤销，禁止载入新的工作台文件。" };
+    }
+    if (grant.status !== "active") {
+      return { code: "session_grant_inactive", message: "会话许可不是 active 状态，禁止载入新的工作台文件。" };
+    }
+    if (grant.expires_at != null && String(grant.expires_at).trim() !== "") {
+      const expiryTime = Date.parse(String(grant.expires_at));
+      const nowTime = Date.parse(String(quoteWorkbenchNow()));
+      if (!Number.isNaN(expiryTime) && !Number.isNaN(nowTime) && expiryTime < nowTime) {
+        return { code: "grant_expired", message: "会话许可已过期，禁止载入新的工作台文件。" };
+      }
+    }
+    return null;
+  }
+
+  function setQuoteWorkbenchExportButtons(enabled) {
+    quoteWorkbenchExportJson.disabled = !enabled;
+    quoteWorkbenchExportMarkdown.disabled = !enabled;
+    quoteWorkbenchExportCsv.disabled = !enabled;
+  }
+
+  function syncQuoteWorkbenchExports() {
+    const gate = buildQuoteWorkbenchExport(state.quoteWorkbenchDraft, {
+      format: "json",
+      grant: grantGate.snapshot(),
+      now: quoteWorkbenchNow(),
+    });
+    setQuoteWorkbenchExportButtons(gate.allowed);
+    quoteWorkbenchExportStatus.replaceChildren();
+    if (gate.allowed) {
+      quoteWorkbenchExportStatus.textContent = "可导出带未批准水印的本地审阅稿；不是 R09 批准包。";
+    } else {
+      quoteWorkbenchExportStatus.append(
+        ...gate.block_reasons.map((reason) => h("p", { text: `${reason.code}：${reason.message}` })),
+      );
+    }
+    return gate;
+  }
+
+  function resetQuoteWorkbenchResult(message = "尚未运行自定义报价验算。") {
+    state.quoteWorkbenchDraft = null;
+    quoteWorkbenchOutput.replaceChildren();
+    quoteWorkbenchOutput.textContent = message;
+    quoteWorkbenchLinesTable.replaceChildren();
+    quoteWorkbenchPreview.textContent = "";
+    setQuoteWorkbenchExportButtons(false);
+    quoteWorkbenchExportStatus.replaceChildren();
+    quoteWorkbenchExportStatus.textContent = "草稿尚未就绪，导出已禁用。";
+  }
+
+  function resetQuoteWorkbench() {
+    state.quoteWorkbenchFileToken += 1;
+    quoteWorkbenchPriceList.value = "";
+    quoteWorkbenchLines.value = "";
+    quoteWorkbenchRules.value = "";
+    quoteWorkbenchQuoteAt.value = "";
+    quoteWorkbenchCurrency.value = "";
+    quoteWorkbenchFreightConfirmed.checked = false;
+    quoteWorkbenchFile.value = "";
+    resetQuoteWorkbenchResult();
+  }
+
+  function fillPrdQuoteWorkbench() {
+    const texts = createPrdSyntheticWorkbenchTexts();
+    quoteWorkbenchPriceList.value = texts.price_list_text;
+    quoteWorkbenchLines.value = texts.lines_text;
+    quoteWorkbenchRules.value = texts.rules_text;
+    quoteWorkbenchQuoteAt.value = texts.quote_at;
+    quoteWorkbenchCurrency.value = texts.currency;
+    quoteWorkbenchFreightConfirmed.checked = texts.freight_confirmed === true;
+    quoteWorkbenchFile.value = "";
+    resetQuoteWorkbenchResult("已填入 PRD 合成模板；尚未运行验算。");
+  }
+
+  function renderCustomQuoteWorkbench(result) {
+    state.quoteWorkbenchDraft = result;
+    quoteWorkbenchOutput.replaceChildren();
+    quoteWorkbenchLinesTable.replaceChildren();
+    if (result.blocked || result.draft_ready !== true) {
+      quoteWorkbenchOutput.append(
+        ...result.block_reasons.map((reason) => h("p", { text: `${reason.code}：${reason.message}` })),
+      );
+      quoteWorkbenchPreview.textContent = JSON.stringify({
+        block_reasons: result.block_reasons,
+      }, null, 2);
+      syncQuoteWorkbenchExports();
+      return;
+    }
+    quoteWorkbenchOutput.append(
+      h("p", { text: `含税草稿总额：${result.total_payable} ${result.currency}` }),
+      h("p", { text: `未税合计：${result.net_total}；税额合计：${result.tax_total}；运费：${result.freight}` }),
+      h("p", { text: `价目版本：${result.price_list_version}；规则版本：${result.rules_version}` }),
+      h("p", { text: result.approval_status }),
+      h("p", { text: result.disclaimer }),
+    );
+    quoteWorkbenchLinesTable.append(
+      ...result.lines.map((line) => h("p", {
+        text: `${line.sku} × ${line.quantity} ${line.unit}；单价 ${line.unit_price}；折扣 ${line.discount_rate}；未税 ${line.net_amount}；税额 ${line.tax_amount}；含税 ${line.inclusive_amount}；价目 ${line.price_list_version}；${line.source_locator}`,
+      })),
+    );
+    quoteWorkbenchPreview.textContent = JSON.stringify(result, null, 2);
+    syncQuoteWorkbenchExports();
+  }
+
+  function runCustomQuoteWorkbench() {
+    const options = {
+      format: "auto",
+      price_list_text: quoteWorkbenchPriceList.value,
+      lines_text: quoteWorkbenchLines.value,
+      rules_text: quoteWorkbenchRules.value,
+      freight_confirmed: quoteWorkbenchFreightConfirmed.checked === true,
+    };
+    if (quoteWorkbenchQuoteAt.value.trim()) options.quote_at = quoteWorkbenchQuoteAt.value.trim();
+    if (quoteWorkbenchCurrency.value.trim()) options.currency = quoteWorkbenchCurrency.value.trim();
+    const parsed = parseQuoteWorkbenchInput(quoteWorkbenchPriceList.value, options);
+    renderCustomQuoteWorkbench(runQuoteWorkbench(parsed));
+  }
+
+  function refuseQuoteWorkbenchFile(code, message) {
+    state.quoteWorkbenchFileToken += 1;
+    quoteWorkbenchFile.value = "";
+    resetQuoteWorkbenchResult();
+    quoteWorkbenchOutput.textContent = `${code}：${message}`;
+    quoteWorkbenchExportStatus.textContent = `${code}：${message}`;
+  }
+
+  async function loadQuoteWorkbenchFile() {
+    const file = quoteWorkbenchFile.files && quoteWorkbenchFile.files[0]
+      ? quoteWorkbenchFile.files[0]
+      : null;
+    if (!file) return;
+    const grantBlock = quoteWorkbenchGrantBlock();
+    if (grantBlock) {
+      refuseQuoteWorkbenchFile(grantBlock.code, grantBlock.message);
+      return;
+    }
+    const name = String(file.name || "");
+    if (/\.(?:xlsx|xlsm|xlsb|xls|pdf|docm|dotm|pptm)$/i.test(name)
+      || !/\.(?:json|csv|txt)$/i.test(name)) {
+      refuseQuoteWorkbenchFile("unsupported_input_format", "工作台文件选择器只接受 UTF-8 JSON、CSV 或 TXT；不解析工作簿、PDF 或宏文档。");
+      return;
+    }
+    if (!Number.isFinite(file.size) || file.size < 0 || file.size > LIMITS.maxFileBytes) {
+      refuseQuoteWorkbenchFile("file_too_large", `文件超过 ${LIMITS.maxFileBytes} 字节上限，未读取也未填入文本框。`);
+      return;
+    }
+    const token = ++state.quoteWorkbenchFileToken;
+    let bytes;
+    if (typeof file.arrayBuffer === "function") {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } else if (typeof file.text === "function") {
+      bytes = new TextEncoder().encode(await file.text());
+    } else {
+      throw new Error("当前浏览器不支持本地文本读取。");
+    }
+    if (token !== state.quoteWorkbenchFileToken) return;
+    if (bytes.byteLength > LIMITS.maxFileBytes) {
+      refuseQuoteWorkbenchFile("file_too_large", `文件超过 ${LIMITS.maxFileBytes} 字节上限，未填入文本框。`);
+      return;
+    }
+    const decoded = decodeUtf8(bytes);
+    if (!decoded.ok) {
+      refuseQuoteWorkbenchFile("invalid_utf8", "文件不是有效 UTF-8 文本，未填入文本框。");
+      return;
+    }
+    quoteWorkbenchPriceList.value = decoded.text;
+    resetQuoteWorkbenchResult(`已只读载入 ${name}；尚未运行验算。`);
+    const trimmed = decoded.text.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (typeof parsed.quote_at === "string") quoteWorkbenchQuoteAt.value = parsed.quote_at;
+          if (typeof parsed.currency === "string") quoteWorkbenchCurrency.value = parsed.currency;
+          if (typeof parsed.freight_confirmed === "boolean") {
+            quoteWorkbenchFreightConfirmed.checked = parsed.freight_confirmed;
+          }
+        }
+      } catch {
+        // The parser reports malformed JSON only when the user explicitly runs validation.
+      }
+    }
+  }
+
+  function exportQuoteWorkbench(format) {
+    const result = buildQuoteWorkbenchExport(state.quoteWorkbenchDraft, {
+      format,
+      grant: grantGate.snapshot(),
+      now: quoteWorkbenchNow(),
+    });
+    if (!result.allowed) {
+      syncQuoteWorkbenchExports();
+      return;
+    }
+    downloadText(result.filename, result.mime, result.text);
+    quoteWorkbenchExportStatus.textContent = `已生成 ${result.filename}；SHA-256：${result.sha256}。仍是未批准审阅稿，不是 R09 批准包。`;
+  }
+
   function resetQuoteDraftOutput() {
     quoteDraftOutput.replaceChildren();
     quoteDraftOutput.textContent = "尚未验算。";
     quoteDraftPreview.textContent = "";
+    resetQuoteWorkbench();
   }
 
   function renderFormatIngest(result) {

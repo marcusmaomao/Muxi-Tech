@@ -188,6 +188,7 @@ test("source files do not call the network, persist session grants, or interpola
     "src/session-grant.js",
     "src/xlsx-ingest.js",
     "src/format-ingest.js",
+    "src/quote-workbench.js",
   ];
   const banned = ["innerHTML", "insertAdjacentHTML", "document.write", "document.cookie", "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "XMLHttpRequest", "WebSocket", "sendBeacon", "fetch(", "eval(", "new Function", "@import"];
   for (const file of files) {
@@ -207,6 +208,20 @@ test("artifact wires XLSX ingest between the session grant and format modules", 
   assert.ok(xlsxIndex < formatIndex);
   assert.ok(formatIndex < uiIndex);
   assert.doesNotMatch(html, /XLSX 在本切片走明确拒收路径/);
+  assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
+  assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
+});
+
+test("artifact wires quote workbench after format ingest and before UI", () => {
+  const html = buildHtml();
+  const formatIndex = html.indexOf("function formatBase");
+  const workbenchIndex = html.indexOf("function parseQuoteWorkbenchInput");
+  const exportIndex = html.indexOf("function buildQuoteWorkbenchExport");
+  const uiIndex = html.indexOf("function mountEvidenceBox");
+  assert.ok(formatIndex >= 0);
+  assert.ok(formatIndex < workbenchIndex);
+  assert.ok(workbenchIndex < exportIndex);
+  assert.ok(exportIndex < uiIndex);
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
   assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
 });
@@ -297,11 +312,16 @@ test("UI source and artifact wire the independent controlled export section", ()
 test("UI source and artifact wire the independent deterministic quote draft section", () => {
   const source = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
   assert.match(source, /import \{ buildQuoteDraft, createPrdSyntheticQuoteInput \} from "\.\/quote-draft\.js";/);
+  assert.match(source, /import \{ parseQuoteWorkbenchInput, runQuoteWorkbench, buildQuoteWorkbenchExport, createPrdSyntheticWorkbenchTexts \} from "\.\/quote-workbench\.js";/);
   assert.match(source, /id: "quote-draft"/);
+  assert.match(source, /id: "quote-workbench"/);
+  assert.match(source, /id: "quote-workbench-file"[\s\S]*accept: "\.json,\.csv,\.txt,application\/json,text\/csv,text\/plain"/);
   assert.match(source, /app\.append\(top, hero, banner, panel, errorBox, status, results, quoteDraft, formatIngest, future, footer\);/);
 
   const html = buildHtml();
   assert.match(html, /function buildQuoteDraft\(input, options = \{\}\)/);
+  assert.match(html, /function parseQuoteWorkbenchInput\(raw, options = \{\}\)/);
+  assert.match(html, /function buildQuoteWorkbenchExport\(draft, options = \{\}\)/);
   assert.match(html, /08  确定性报价草稿/);
   assert.equal((html.match(/buildQualityReportFromText\(/g) || []).length, 2);
   assert.equal((html.match(/buildEvidenceDrilldownFromReport\(/g) || []).length, 2);
