@@ -28,6 +28,9 @@ import { parseQuoteWorkbenchInput, runQuoteWorkbench, buildQuoteWorkbenchExport,
 import { SESSION_GRANT_ERRORS, createSessionGrantGate, sha256HexBytes } from "./session-grant.js";
 import { createSyntheticDemoWorkbook } from "./xlsx-ingest.js";
 import { ingestLocalFile } from "./format-ingest.js";
+import { buildBusinessDiscoveryFromReport } from "./business-discovery.js";
+import { buildChoiceFeedbackDeck, createChoiceFeedbackSession, recordPairChoice, recordAttribution, recordDraftFeedback } from "./choice-feedback.js";
+import { buildRuleInduction, buildRuleInductionExport } from "./rule-induction.js";
 
 export { SESSION_GRANT_ERRORS, parseSessionGrantNames, createSessionGrantGate } from "./session-grant.js";
 
@@ -66,6 +69,7 @@ export function mountEvidenceBox(doc, env) {
     viewGeneration: 0,
     quoteWorkbenchDraft: null,
     quoteWorkbenchFileToken: 0,
+    choiceFeedbackSession: null,
   };
 
   const h = (tag, props = {}, kids = []) => {
@@ -421,6 +425,8 @@ export function mountEvidenceBox(doc, env) {
   const evidenceBottleneck = h("section", { id: "evidence-bottleneck", class: "wrap section" });
   const recommendationCards = h("section", { id: "recommendation-cards", class: "wrap section" });
   const controlledExport = h("section", { id: "controlled-export", class: "wrap section" });
+  const businessDiscovery = h("section", { id: "business-discovery", class: "wrap section" });
+  const choiceFeedback = h("div", { id: "choice-feedback" });
   const controlledExportStatus = h("div", { id: "controlled-export-status", class: "detail" });
   const controlledExportPreview = h("pre", { id: "controlled-export-preview", class: "mono" });
   const controlledExportGate = h("div", { id: "controlled-export-gate", class: "detail" });
@@ -479,6 +485,7 @@ export function mountEvidenceBox(doc, env) {
       reportPreview,
     ]),
     controlledExport,
+    businessDiscovery,
   );
 
   future.append(
@@ -1339,6 +1346,7 @@ export function mountEvidenceBox(doc, env) {
     renderEvidenceBottleneck();
     renderRecommendationCards();
     renderControlledExport();
+    renderBusinessDiscovery();
     detail.replaceChildren(h("p", { text: "选择一行查看原文。" }));
   }
 
@@ -1619,6 +1627,384 @@ export function mountEvidenceBox(doc, env) {
       controlledExportStatus,
       controlledExportPreview,
       controlledExportGate,
+    );
+  }
+
+  function renderBusinessDiscovery() {
+    if (!state.qualityReport) {
+      state.choiceFeedbackSession = null;
+      choiceFeedback.replaceChildren();
+      businessDiscovery.replaceChildren();
+      return;
+    }
+    const discovery = buildBusinessDiscoveryFromReport(state.qualityReport);
+    state.choiceFeedbackSession = createChoiceFeedbackSession(buildChoiceFeedbackDeck(discovery));
+    renderChoiceFeedback();
+    const agents = h("div", { class: "cases", id: "business-discovery-agents" });
+    for (const agent of discovery.agents) {
+      agents.append(h("div", { class: "case" }, [
+        h("h3", { text: agent.name }),
+        h("p", { text: agent.responsibility }),
+        h("p", {
+          class: "mono",
+          text: `method: ${agent.method}；model_called: ${agent.model_called}`,
+        }),
+      ]));
+    }
+
+    const profile = h("div", { class: "detail", id: "business-discovery-profile" }, [
+      h("pre", {
+        class: "mono",
+        text: [
+          `status: ${discovery.status}`,
+          `determined_event_count: ${discovery.profile.determined_event_count}`,
+          `case_count: ${discovery.profile.case_count}`,
+          `department_field_present: ${discovery.profile.department_field_present}`,
+          `department_inference: ${discovery.profile.department_inference}`,
+          `activities: ${discovery.profile.activities.map((item) => `${item.activity} (${item.event_count})`).join(", ") || "（无）"}`,
+          `roles: ${discovery.profile.roles.map((item) => `${item.role} (${item.event_count})`).join(", ") || "（无）"}`,
+          `sources: ${discovery.profile.sources.map((item) => `${item.source} (${item.event_count})`).join(", ") || "（无）"}`,
+        ].join("\n"),
+      }),
+    ]);
+    const gaps = h("ul", { id: "business-discovery-gaps" });
+    for (const item of discovery.profile.unobserved_known_activities) {
+      gaps.append(h("li", { text: `${item.activity}（${item.label}）：${item.note}` }));
+    }
+    if (discovery.profile.unobserved_known_activities.length === 0) {
+      gaps.append(h("li", { text: "词表活动在本次确定事件中均有观测。" }));
+    }
+
+    const architecture = h("div", {
+      class: "detail",
+      id: "business-discovery-architecture",
+    });
+    const svgNode = (tag, attributes = {}, text = null) => {
+      const node = typeof doc.createElementNS === "function"
+        ? doc.createElementNS("http:" + "//www.w3.org/2000/svg", tag)
+        : doc.createElement(tag);
+      for (const [name, value] of Object.entries(attributes)) {
+        node.setAttribute(name, String(value));
+      }
+      if (text != null) node.textContent = String(text);
+      return node;
+    };
+    if (discovery.architecture.lanes.length === 0) {
+      architecture.append(h("p", { text: "观测不足，不生成角色泳道或活动节点。" }));
+    } else {
+      const laneHeight = 88;
+      const maxActivities = Math.max(...discovery.architecture.lanes.map((lane) => lane.activities.length));
+      const width = Math.max(720, 210 + maxActivities * 156);
+      const height = discovery.architecture.lanes.length * laneHeight + 16;
+      const svg = svgNode("svg", {
+        viewBox: `0 0 ${width} ${height}`,
+        width: "100%",
+        height,
+        role: "img",
+        "aria-label": "仅由观测角色和活动构成的业务架构泳道草案",
+      });
+      for (let laneIndex = 0; laneIndex < discovery.architecture.lanes.length; laneIndex += 1) {
+        const lane = discovery.architecture.lanes[laneIndex];
+        const y = laneIndex * laneHeight + 8;
+        svg.append(svgNode("rect", {
+          x: 4,
+          y,
+          width: width - 8,
+          height: laneHeight - 8,
+          rx: 12,
+          fill: laneIndex % 2 === 0 ? "#faf8f4" : "#f3f0e8",
+          stroke: "rgba(22, 21, 19, 0.18)",
+        }));
+        svg.append(svgNode("text", {
+          x: 18,
+          y: y + 36,
+          fill: "#161513",
+          "font-size": 13,
+          "font-family": "sans-serif",
+        }, lane.role));
+        for (let activityIndex = 0; activityIndex < lane.activities.length; activityIndex += 1) {
+          const activity = lane.activities[activityIndex];
+          const x = 190 + activityIndex * 156;
+          svg.append(svgNode("rect", {
+            x,
+            y: y + 18,
+            width: 140,
+            height: 42,
+            rx: 10,
+            fill: "#e5eeea",
+            stroke: "#23443b",
+          }));
+          svg.append(svgNode("text", {
+            x: x + 8,
+            y: y + 43,
+            fill: "#23443b",
+            "font-size": 11,
+            "font-family": "monospace",
+          }, activity));
+        }
+      }
+      architecture.append(svg);
+    }
+    const follows = h("div", { class: "mono" }, [
+      h("p", {
+        text: `direct_follows: ${discovery.architecture.follows_edges
+          .map((edge) => `${edge.from_activity} → ${edge.to_activity} (${edge.count})`)
+          .join("；") || "（无）"}`,
+      }),
+      h("p", {
+        text: `role_handoffs: ${discovery.architecture.handoff_edges
+          .map((edge) => `${edge.from_role} → ${edge.to_role} (${edge.count})`)
+          .join("；") || "（无）"}`,
+      }),
+      h("p", { text: `invented_nodes: ${discovery.architecture.invented_nodes.length}` }),
+    ]);
+    architecture.append(follows);
+
+    const sop = h("div", { class: "cases", id: "business-discovery-sop" });
+    const steps = h("div", { class: "path" });
+    for (const step of discovery.sop.steps) {
+      steps.append(h("div", { class: "step" }, [
+        h("strong", { text: `${step.step_no}. ${step.label}` }),
+        h("small", { text: step.activity }),
+        h("small", { text: `实际角色：${step.responsible_roles.join(", ")}` }),
+        h("small", { text: `观测个案：${step.case_count}` }),
+      ]));
+    }
+    if (discovery.sop.steps.length === 0) {
+      steps.append(h("p", { text: "观测不足，不生成 SOP 步骤。" }));
+    }
+    const variants = h("ul");
+    for (const variant of discovery.sop.variants) {
+      variants.append(h("li", {
+        class: "mono",
+        text: `${variant.path.join(" → ")}；case_count: ${variant.case_count}`,
+      }));
+    }
+    if (discovery.sop.variants.length === 0) variants.append(h("li", { text: "无观测变体。" }));
+    const exceptions = h("ul");
+    for (const item of discovery.sop.exceptions) {
+      exceptions.append(h("li", {
+        text: `${item.case_id}：${item.activity} 重复 ${item.occurrence_count} 次；${item.note}`,
+      }));
+    }
+    if (discovery.sop.exceptions.length === 0) exceptions.append(h("li", { text: "未观测到重复活动例外。" }));
+    sop.append(
+      h("div", { class: "case" }, [h("h3", { text: "SOP 草案步骤" }), steps]),
+      h("div", { class: "case" }, [h("h3", { text: "观测路径变体" }), variants]),
+      h("div", { class: "case" }, [h("h3", { text: "观测例外" }), exceptions]),
+    );
+
+    businessDiscovery.replaceChildren(
+      h("p", { class: "index", text: "10  业务数据探查" }),
+      h("h2", { text: "观测业务架构图及 SOP 草案" }),
+      h("p", { class: "proposal-note", text: discovery.draft_label }),
+      h("h3", { text: "本地确定性规则 Agents" }),
+      agents,
+      h("h3", { text: "探查盘点" }),
+      profile,
+      h("h3", { text: "未观测词表活动" }),
+      gaps,
+      h("h3", { text: "业务架构图（观测草案）" }),
+      architecture,
+      h("h3", { text: "SOP 草案" }),
+      sop,
+      h("p", { class: "proposal-note", text: discovery.sop.draft_notice }),
+      choiceFeedback,
+    );
+  }
+
+  function renderChoiceFeedback() {
+    const session = state.choiceFeedbackSession;
+    choiceFeedback.replaceChildren();
+    if (!session) return;
+
+    const agentCards = h("div", { class: "cases", id: "choice-feedback-agents" });
+    for (const agent of session.agents) {
+      agentCards.append(h("div", { class: "case" }, [
+        h("h4", { text: agent.name }),
+        h("p", { text: agent.responsibility }),
+        h("p", { class: "mono", text: `method: ${agent.method}；model_called: ${agent.model_called}` }),
+      ]));
+    }
+
+    const pairChoiceLabels = [
+      ["A", "A"],
+      ["B", "B"],
+      ["tie", "平局"],
+      ["unable_to_judge", "无法判断"],
+      ["need_more_info", "需要更多信息"],
+    ];
+    const pairCards = h("div", { class: "cases", id: "choice-feedback-pairs" });
+    for (const pair of session.pairs) {
+      const card = h("article", { class: "case" });
+      card.append(
+        h("h4", { text: `观测路径配对｜差异距离 ${pair.difference_distance}` }),
+        h("p", { class: "mono", text: `A｜${pair.option_a.path.join(" → ")}` }),
+        h("p", { class: "mono", text: `B｜${pair.option_b.path.join(" → ")}` }),
+      );
+      const choices = h("div", { class: "actions" });
+      for (const [value, label] of pairChoiceLabels) {
+        choices.append(h("button", {
+          type: "button",
+          class: "secondary",
+          "aria-pressed": pair.choice === value ? "true" : "false",
+          text: label,
+          on: {
+            click: () => {
+              state.choiceFeedbackSession = recordPairChoice(
+                state.choiceFeedbackSession,
+                pair.pair_id,
+                value,
+              );
+              renderChoiceFeedback();
+            },
+          },
+        }));
+      }
+      card.append(choices);
+
+      if (pair.choice !== null) {
+        const attribution = h("div", { class: "detail" });
+        attribution.append(h("h4", { text: "选择后的归因选择题" }));
+        for (const question of pair.attribution_questions) {
+          const questionBlock = h("div", { class: "case" }, [h("p", { text: question.label })]);
+          const options = h("div", { class: "actions" });
+          for (const item of question.options) {
+            options.append(h("button", {
+              type: "button",
+              class: "secondary",
+              "aria-pressed": pair.attribution_answers[question.question_id] === item.option_id
+                ? "true"
+                : "false",
+              text: item.label,
+              on: {
+                click: () => {
+                  state.choiceFeedbackSession = recordAttribution(
+                    state.choiceFeedbackSession,
+                    pair.pair_id,
+                    question.question_id,
+                    item.option_id,
+                  );
+                  renderChoiceFeedback();
+                },
+              },
+            }));
+          }
+          questionBlock.append(options);
+          attribution.append(questionBlock);
+        }
+        card.append(attribution);
+      }
+      pairCards.append(card);
+    }
+    if (session.pairs.length === 0) {
+      pairCards.append(h("p", {
+        text: session.pair_gap === "fewer_than_two_observed_paths"
+          ? "不同观测路径少于两条，不补造配对。"
+          : "观测不足，不生成路径配对题卡。",
+      }));
+    }
+
+    const feedbackLabels = [
+      ["matches_observation", "符合观测"],
+      ["does_not_match", "不符合"],
+      ["not_covered_by_data", "本数据未覆盖"],
+      ["defer_judgment", "暂不判断"],
+    ];
+    const draftItems = h("div", { class: "cases", id: "choice-feedback-draft-items" });
+    for (const item of session.draft_items) {
+      const card = h("article", { class: "case" }, [h("p", { text: item.label })]);
+      const choices = h("div", { class: "actions" });
+      for (const [value, label] of feedbackLabels) {
+        choices.append(h("button", {
+          type: "button",
+          class: "secondary",
+          "aria-pressed": item.feedback === value ? "true" : "false",
+          text: label,
+          on: {
+            click: () => {
+              state.choiceFeedbackSession = recordDraftFeedback(
+                state.choiceFeedbackSession,
+                item.item_id,
+                value,
+              );
+              renderChoiceFeedback();
+            },
+          },
+        }));
+      }
+      card.append(choices);
+      draftItems.append(card);
+    }
+    if (session.draft_items.length === 0) {
+      draftItems.append(h("p", { text: "观测不足，不生成架构或 SOP 草案反馈项。" }));
+    }
+
+    const induction = buildRuleInduction(session);
+    const inductionSummary = h("div", { class: "detail", id: "rule-induction-summary" });
+    inductionSummary.append(h("p", {
+      class: "mono",
+      text: [
+        `pair_count: ${induction.audit.pair_count}`,
+        `answered_count: ${induction.audit.answered_count}`,
+        `unanswered_count: ${induction.audit.unanswered_count}`,
+        `decisive_count: ${induction.audit.decisive_count}`,
+        `tie_count: ${induction.audit.tie_count}`,
+        `retained_gap_count: ${induction.audit.retained_gap_count}`,
+        `insufficient_information_count: ${induction.audit.insufficient_information_count}`,
+        `conflict_count: ${induction.audit.conflict_count}`,
+      ].join("；"),
+    }));
+    const candidateList = h("div", { class: "cases", id: "rule-induction-candidates" });
+    for (const candidate of induction.rule_candidates) {
+      candidateList.append(h("article", { class: "case" }, [
+        h("p", { class: "mono", text: candidate.rule_id }),
+        h("p", {
+          text: `status: ${candidate.status}；支持数: ${candidate.support_count}；反对数: ${candidate.oppose_count}；${candidate.conflict_suspended ? "冲突悬置" : "无冲突悬置"}`,
+        }),
+      ]));
+    }
+    if (induction.rule_candidates.length === 0) {
+      candidateList.append(h("p", { text: "尚无可归纳的规则候选。" }));
+    }
+    const inductionActions = h("div", { class: "actions" }, [
+      h("button", {
+        id: "export-rule-induction-json",
+        type: "button",
+        text: "导出规则归纳 JSON 审阅稿",
+        on: {
+          click: () => {
+            const result = buildRuleInductionExport(state.choiceFeedbackSession, "json");
+            if (result.allowed) downloadText(result.filename, "application/json;charset=utf-8", result.text);
+          },
+        },
+      }),
+      h("button", {
+        id: "export-rule-induction-markdown",
+        class: "secondary",
+        type: "button",
+        text: "导出规则归纳 Markdown 审阅稿",
+        on: {
+          click: () => {
+            const result = buildRuleInductionExport(state.choiceFeedbackSession, "markdown");
+            if (result.allowed) downloadText(result.filename, "text/markdown;charset=utf-8", result.text);
+          },
+        },
+      }),
+    ]);
+    inductionSummary.append(candidateList, inductionActions);
+
+    choiceFeedback.append(
+      h("h3", { text: "观测路径与架构/SOP 合作反馈" }),
+      h("p", { class: "proposal-note", text: session.draft_label }),
+      h("h4", { text: "本地确定性规则 Agents" }),
+      agentCards,
+      h("h4", { text: "观测路径配对选择题" }),
+      pairCards,
+      h("h4", { text: "架构图与 SOP 草案合作反馈" }),
+      draftItems,
+      h("h4", { text: "规则候选归纳与冲突悬置" }),
+      inductionSummary,
     );
   }
 
@@ -2211,6 +2597,9 @@ export function mountEvidenceBox(doc, env) {
     evidenceBottleneck.replaceChildren();
     recommendationCards.replaceChildren();
     controlledExport.replaceChildren();
+    state.choiceFeedbackSession = null;
+    choiceFeedback.replaceChildren();
+    businessDiscovery.replaceChildren();
     reportPreview.hidden = true;
     reportPreview.textContent = "";
     shaStatus.textContent = "尚未计算。";

@@ -31,8 +31,8 @@ jobs:
       - name: Build HTML artifact
         run: node scripts/build-html.mjs
 
-      - name: Official fourteen-file tests
-        run: node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js tests/session-grant.test.js tests/quality-report.test.js tests/evidence-drilldown.test.js tests/bottleneck-analysis.test.js tests/recommendation-cards.test.js tests/controlled-export.test.js tests/p0-ux-closure.test.js tests/quote-draft.test.js tests/grant-formats.test.js tests/xlsx-ingest.test.js tests/quote-workbench.test.js
+      - name: Official seventeen-file tests
+        run: node --test tests/engine.test.js tests/safety.test.js tests/html-artifact.test.js tests/session-grant.test.js tests/quality-report.test.js tests/evidence-drilldown.test.js tests/bottleneck-analysis.test.js tests/recommendation-cards.test.js tests/controlled-export.test.js tests/p0-ux-closure.test.js tests/quote-draft.test.js tests/grant-formats.test.js tests/xlsx-ingest.test.js tests/quote-workbench.test.js tests/business-discovery.test.js tests/choice-feedback.test.js tests/rule-induction.test.js
 
       - name: Rebuild and confirm HTML is unchanged
         run: |
