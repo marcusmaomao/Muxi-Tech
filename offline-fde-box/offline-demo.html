@@ -8358,6 +8358,11 @@ function mountEvidenceBox(doc, env) {
     const discovery = buildBusinessDiscoveryFromReport(state.qualityReport);
     state.choiceFeedbackSession = createChoiceFeedbackSession(buildChoiceFeedbackDeck(discovery));
     renderChoiceFeedback();
+    const activityLabels = new Map(
+      discovery.architecture.activity_nodes.map((node) => [node.activity, node.label]),
+    );
+    const activityLabel = (activity) => activityLabels.get(activity) || activity;
+    const discoveryStatus = discovery.status === "observed_draft" ? "观测草案" : discovery.status;
     const agents = h("div", { class: "cases", id: "business-discovery-agents" });
     for (const agent of discovery.agents) {
       agents.append(h("div", { class: "case" }, [
@@ -8374,12 +8379,12 @@ function mountEvidenceBox(doc, env) {
       h("pre", {
         class: "mono",
         text: [
-          `status: ${discovery.status}`,
-          `determined_event_count: ${discovery.profile.determined_event_count}`,
-          `case_count: ${discovery.profile.case_count}`,
+          `状态：${discoveryStatus}`,
+          `确定事件：${discovery.profile.determined_event_count}`,
+          `观测个案：${discovery.profile.case_count}`,
           `department_field_present: ${discovery.profile.department_field_present}`,
           `department_inference: ${discovery.profile.department_inference}`,
-          `activities: ${discovery.profile.activities.map((item) => `${item.activity} (${item.event_count})`).join(", ") || "（无）"}`,
+          `activities: ${discovery.profile.activities.map((item) => `${activityLabel(item.activity)} (${item.event_count})`).join(", ") || "（无）"}`,
           `roles: ${discovery.profile.roles.map((item) => `${item.role} (${item.event_count})`).join(", ") || "（无）"}`,
           `sources: ${discovery.profile.sources.map((item) => `${item.source} (${item.event_count})`).join(", ") || "（无）"}`,
         ].join("\n"),
@@ -8397,10 +8402,6 @@ function mountEvidenceBox(doc, env) {
       class: "detail",
       id: "business-discovery-architecture",
     });
-    const activityLabels = new Map(
-      discovery.architecture.activity_nodes.map((node) => [node.activity, node.label]),
-    );
-    const activityLabel = (activity) => activityLabels.get(activity) || activity;
     const svgNode = (tag, attributes = {}, text = null) => {
       const node = typeof doc.createElementNS === "function"
         ? doc.createElementNS("http:" + "//www.w3.org/2000/svg", tag)
@@ -8649,7 +8650,7 @@ function mountEvidenceBox(doc, env) {
     for (const variant of discovery.sop.variants) {
       variants.append(h("li", {
         class: "mono",
-        text: `${variant.path.join(" → ")}；case_count: ${variant.case_count}`,
+        text: `${variant.path.map(activityLabel).join(" → ")}；观测个案：${variant.case_count}`,
       }));
     }
     if (discovery.sop.variants.length === 0) variants.append(h("li", { text: "无观测变体。" }));
