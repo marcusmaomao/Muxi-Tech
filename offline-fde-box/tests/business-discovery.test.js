@@ -477,3 +477,36 @@ test("positive-exact retains its sealed SOP variants and handoff counts", () => 
     { from_role: "sales_manager", to_role: "sales_coordinator", count: 3 },
   ]);
 });
+
+test("business discovery UI exposes observed follow and handoff edges as directed SVG graphs", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+
+  assert.equal(ui.includes('id: "business-discovery-follow-graph"'), true);
+  assert.equal(ui.includes('id: "business-discovery-handoff-graph"'), true);
+  assert.equal(ui.includes('"data-from-activity": edge.from_activity'), true);
+  assert.equal(ui.includes('"data-to-activity": edge.to_activity'), true);
+  assert.equal(ui.includes('"data-from-role": edge.from_role'), true);
+  assert.equal(ui.includes('"data-to-role": edge.to_role'), true);
+  assert.equal(ui.includes('"data-count": edge.count'), true);
+  assert.equal(ui.includes('svgNode("marker"'), true);
+  assert.equal(ui.includes('svgNode("polygon"'), true);
+  assert.equal(ui.includes('"marker-end": `url(#${markerId})`'), true);
+  assert.equal(ui.includes('text: "直接跟随（观测草案）"'), true);
+  assert.equal(ui.includes('text: "角色交接（观测草案）"'), true);
+  assert.equal(ui.includes("inner" + "HTML"), false);
+});
+
+test("business discovery UI uses activity node labels and keeps the discovery engine locked", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.match(
+    ui,
+    /discovery\.architecture\.activity_nodes\.map\(\(node\) => \[node\.activity, node\.label\]\)/,
+  );
+  assert.equal(ui.includes("activityLabel(activity)"), true);
+  assert.equal(ui.includes("activityLabel(edge.from_activity)"), true);
+  assert.equal(ui.includes("activityLabel(edge.to_activity)"), true);
+
+  const engine = fs.readFileSync(path.join(root, "src/business-discovery.js"));
+  const actual = createHash("sha256").update(engine).digest("hex");
+  assert.equal(actual, "c8d1473aef51e601f650322d4ae941560927c1a3dc03bfc1857dd1c5f3421b4b");
+});

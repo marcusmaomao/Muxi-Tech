@@ -8318,6 +8318,10 @@ function mountEvidenceBox(doc, env) {
       class: "detail",
       id: "business-discovery-architecture",
     });
+    const activityLabels = new Map(
+      discovery.architecture.activity_nodes.map((node) => [node.activity, node.label]),
+    );
+    const activityLabel = (activity) => activityLabels.get(activity) || activity;
     const svgNode = (tag, attributes = {}, text = null) => {
       const node = typeof doc.createElementNS === "function"
         ? doc.createElementNS("http:" + "//www.w3.org/2000/svg", tag)
@@ -8327,6 +8331,114 @@ function mountEvidenceBox(doc, env) {
       }
       if (text != null) node.textContent = String(text);
       return node;
+    };
+    const relationshipGraph = ({
+      id,
+      ariaLabel,
+      edges,
+      fromText,
+      toText,
+      edgeAttributes,
+      emptyText,
+    }) => {
+      const edgeHeight = 64;
+      const width = 960;
+      const height = Math.max(56, edges.length * edgeHeight + 16);
+      const markerId = `${id}-arrow`;
+      const svg = svgNode("svg", {
+        id,
+        viewBox: `0 0 ${width} ${height}`,
+        width: "100%",
+        height,
+        role: "img",
+        "aria-label": ariaLabel,
+      });
+      const marker = svgNode("marker", {
+        id: markerId,
+        markerWidth: 10,
+        markerHeight: 10,
+        refX: 9,
+        refY: 5,
+        orient: "auto",
+        markerUnits: "strokeWidth",
+      });
+      marker.append(svgNode("polygon", {
+        points: "0 0, 10 5, 0 10",
+        fill: "#23443b",
+      }));
+      const defs = svgNode("defs");
+      defs.append(marker);
+      svg.append(defs);
+
+      if (edges.length === 0) {
+        svg.append(svgNode("text", {
+          x: 16,
+          y: 34,
+          fill: "#5f5a52",
+          "font-size": 13,
+          "font-family": "sans-serif",
+        }, emptyText));
+        return svg;
+      }
+
+      for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+        const edge = edges[edgeIndex];
+        const y = edgeIndex * edgeHeight + 8;
+        const group = svgNode("g", edgeAttributes(edge));
+        group.append(
+          svgNode("rect", {
+            x: 8,
+            y,
+            width: 280,
+            height: 46,
+            rx: 10,
+            fill: "#e5eeea",
+            stroke: "#23443b",
+          }),
+          svgNode("text", {
+            x: 20,
+            y: y + 28,
+            fill: "#23443b",
+            "font-size": 12,
+            "font-family": "sans-serif",
+          }, fromText(edge)),
+          svgNode("line", {
+            x1: 300,
+            y1: y + 23,
+            x2: 636,
+            y2: y + 23,
+            stroke: "#23443b",
+            "stroke-width": 2,
+            "marker-end": `url(#${markerId})`,
+          }),
+          svgNode("text", {
+            x: 468,
+            y: y + 16,
+            fill: "#5f5a52",
+            "font-size": 11,
+            "font-family": "monospace",
+            "text-anchor": "middle",
+          }, `count: ${edge.count}`),
+          svgNode("rect", {
+            x: 650,
+            y,
+            width: 302,
+            height: 46,
+            rx: 10,
+            fill: "#faf8f4",
+            stroke: "#23443b",
+          }),
+          svgNode("text", {
+            x: 662,
+            y: y + 28,
+            fill: "#23443b",
+            "font-size": 12,
+            "font-family": "sans-serif",
+          }, toText(edge)),
+        );
+        svg.append(group);
+      }
+      return svg;
     };
     if (discovery.architecture.lanes.length === 0) {
       architecture.append(h("p", { text: "观测不足，不生成角色泳道或活动节点。" }));
@@ -8379,11 +8491,53 @@ function mountEvidenceBox(doc, env) {
             fill: "#23443b",
             "font-size": 11,
             "font-family": "monospace",
-          }, activity));
+          }, activityLabel(activity)));
         }
       }
       architecture.append(svg);
     }
+    const observedFollowEdges = discovery.architecture.lanes.length === 0
+      ? []
+      : discovery.architecture.follows_edges;
+    const observedHandoffEdges = discovery.architecture.lanes.length === 0
+      ? []
+      : discovery.architecture.handoff_edges;
+    const followGraph = relationshipGraph({
+      id: "business-discovery-follow-graph",
+      ariaLabel: "仅由观测直接跟随关系构成的有向图草案",
+      edges: observedFollowEdges,
+      fromText: (edge) => activityLabel(edge.from_activity),
+      toText: (edge) => activityLabel(edge.to_activity),
+      edgeAttributes: (edge) => ({
+        "data-from-activity": edge.from_activity,
+        "data-to-activity": edge.to_activity,
+        "data-count": edge.count,
+      }),
+      emptyText: "未观测到可绘制的直接跟随关系。",
+    });
+    const handoffGraph = relationshipGraph({
+      id: "business-discovery-handoff-graph",
+      ariaLabel: "仅由观测角色交接关系构成的有向图草案",
+      edges: observedHandoffEdges,
+      fromText: (edge) => edge.from_role,
+      toText: (edge) => edge.to_role,
+      edgeAttributes: (edge) => ({
+        "data-from-role": edge.from_role,
+        "data-to-role": edge.to_role,
+        "data-count": edge.count,
+      }),
+      emptyText: "未观测到可绘制的角色交接关系。",
+    });
+    architecture.append(
+      h("div", { class: "detail" }, [
+        h("h4", { text: "直接跟随（观测草案）" }),
+        followGraph,
+      ]),
+      h("div", { class: "detail" }, [
+        h("h4", { text: "角色交接（观测草案）" }),
+        handoffGraph,
+      ]),
+    );
     const follows = h("div", { class: "mono" }, [
       h("p", {
         text: `direct_follows: ${discovery.architecture.follows_edges
