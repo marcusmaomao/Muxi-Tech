@@ -571,3 +571,22 @@ test("business discovery UI labels SOP step secondary lines and observation exce
   );
   assert.equal(ui.includes("inner" + "HTML"), false);
 });
+
+test("business discovery UI labels architecture mono direct_follows activities", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  const knownLabels = new Map(KNOWN_ACTIVITIES);
+
+  assert.equal(
+    ui.includes('text: `direct_follows: ${discovery.architecture.follows_edges\n          .map((edge) => `${activityLabel(edge.from_activity)} → ${activityLabel(edge.to_activity)} (${edge.count})`)'),
+    true,
+  );
+  assert.equal(
+    ui.includes('`${edge.from_activity} → ${edge.to_activity} (${edge.count})`'),
+    false,
+  );
+  assert.equal(ui.includes('text: `direct_follows: ${'), true);
+  assert.equal(knownLabels.get("configuration_drafted"), "配置草拟");
+  assert.equal(knownLabels.has("verbal_discount"), false);
+  assert.equal(knownLabels.has("<script>alert(1)</script>"), false);
+  assert.equal(ui.includes("inner" + "HTML"), false);
+});
