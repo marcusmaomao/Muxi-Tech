@@ -544,3 +544,30 @@ test("business discovery UI localizes profile summary while retaining the activi
   assert.equal(ui.includes('`活动：${discovery.profile.activities'), false);
   assert.equal(ui.includes("inner" + "HTML"), false);
 });
+
+test("business discovery UI labels SOP step secondary lines and observation exceptions", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  const knownLabels = new Map(KNOWN_ACTIVITIES);
+
+  assert.equal(
+    ui.includes('h("small", { text: activityLabel(step.activity) }),'),
+    true,
+  );
+  assert.equal(ui.includes('h("small", { text: step.activity }),'), false);
+  assert.equal(
+    ui.includes('text: `${item.case_id}：${activityLabel(item.activity)} 重复 ${item.occurrence_count} 次；${item.note}`'),
+    true,
+  );
+  assert.equal(ui.includes('${item.activity} 重复'), false);
+  assert.equal(knownLabels.get("quotation_reviewed"), "报价复核");
+  assert.equal(knownLabels.get("quotation_sent"), "报价已发出");
+  assert.equal(
+    ui.includes('h("small", { text: `实际角色：${step.responsible_roles.join(", ")}` }),'),
+    true,
+  );
+  assert.equal(
+    ui.includes('h("small", { text: `观测个案：${step.case_count}` }),'),
+    true,
+  );
+  assert.equal(ui.includes("inner" + "HTML"), false);
+});

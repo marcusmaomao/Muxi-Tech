@@ -1920,7 +1920,7 @@ export function mountEvidenceBox(doc, env) {
     for (const step of discovery.sop.steps) {
       steps.append(h("div", { class: "step" }, [
         h("strong", { text: `${step.step_no}. ${step.label}` }),
-        h("small", { text: step.activity }),
+        h("small", { text: activityLabel(step.activity) }),
         h("small", { text: `实际角色：${step.responsible_roles.join(", ")}` }),
         h("small", { text: `观测个案：${step.case_count}` }),
       ]));
@@ -1939,7 +1939,7 @@ export function mountEvidenceBox(doc, env) {
     const exceptions = h("ul");
     for (const item of discovery.sop.exceptions) {
       exceptions.append(h("li", {
-        text: `${item.case_id}：${item.activity} 重复 ${item.occurrence_count} 次；${item.note}`,
+        text: `${item.case_id}：${activityLabel(item.activity)} 重复 ${item.occurrence_count} 次；${item.note}`,
       }));
     }
     if (discovery.sop.exceptions.length === 0) exceptions.append(h("li", { text: "未观测到重复活动例外。" }));
