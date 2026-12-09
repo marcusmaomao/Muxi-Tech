@@ -465,7 +465,7 @@ test("customer-visible label UI preserves locked engines and textContent safety"
   );
   assert.equal(
     digest("src/rule-induction.js"),
-    "0bfabeb257848c4cb07a2af15880297784840fbc10511fe286c9e0c709897ca2",
+    "a1a079092780faac051b14fa4853f6047305f926db57bcf1068fa3a9b02a87d2",
   );
   const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
   assert.equal(ui.includes("inner" + "HTML"), false);

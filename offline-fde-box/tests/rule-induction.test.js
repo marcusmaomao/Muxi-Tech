@@ -270,6 +270,7 @@ test("fixed field orders, reason ordering, trace, and audit scope stay stable", 
     "dpo_executed", "approved", "customer_signed", "frequency_is_preference",
     "department_inference", "draft_label", "agents", "preference_pairs", "reason_codes",
     "rule_candidates", "architecture_sop_review_draft", "trace", "audit",
+    "situation_schema", "evaluation_replay_list",
   ]);
   assert.deepEqual(Object.keys(result.preference_pairs[0]), [
     "pair_id", "option_a_path", "option_b_path", "presentation_order", "choice",
@@ -365,4 +366,140 @@ test("module and UI keep the offline safety boundary and append both review expo
   assert.ok(uiSource.indexOf('id: "choice-feedback-draft-items"') < uiSource.indexOf('id: "rule-induction-summary"'));
   assert.equal(uiSource.includes("导出规则归纳 JSON 审阅稿"), true);
   assert.equal(uiSource.includes("导出规则归纳 Markdown 审阅稿"), true);
+});
+
+test("exports observed situation schema and an unscored replay list without inventing handbook facts", () => {
+  const session = {
+    status: "observed_draft",
+    pairs: [
+      {
+        pair_id: "pair:unanswered",
+        option_a: { path: ["<script>alert(1)</script>", "verbal_discount"] },
+        option_b: { path: ["+1+1"] },
+        presentation_order: "AB",
+        choice: null,
+        chosen_path: null,
+        retained_gap: false,
+        attribution_answers: {},
+      },
+      {
+        pair_id: "pair:tie",
+        option_a: { path: ["draft"] },
+        option_b: { path: ["review"] },
+        presentation_order: "BA",
+        choice: "tie",
+        chosen_path: null,
+        retained_gap: false,
+        attribution_answers: { first_excluding_difference: "activity_order_differs" },
+      },
+      {
+        pair_id: "pair:unable",
+        option_a: { path: ["quote"] },
+        option_b: { path: ["approve"] },
+        presentation_order: "AB",
+        choice: "unable_to_judge",
+        chosen_path: null,
+        retained_gap: true,
+        attribution_answers: { first_excluding_difference: "need_more_info" },
+      },
+      {
+        pair_id: "pair:more-info",
+        option_a: { path: ["send"] },
+        option_b: { path: ["archive"] },
+        presentation_order: "BA",
+        choice: "need_more_info",
+        chosen_path: null,
+        retained_gap: true,
+        attribution_answers: {},
+      },
+    ],
+    draft_items: [
+      { item_kind: "sop_step", step_no: 1, activity: "<script>alert(1)</script>", item_id: "step:1", ignored: "x" },
+      { item_kind: "architecture_lane", role: "+1+1", item_id: "lane:1", objective: "must not export" },
+      { item_kind: "sop_variant", path: ["verbal_discount", "+1+1"], item_id: "path:1", case_count: 9 },
+      { item_kind: "follows_edge", from_activity: "verbal_discount", to_activity: "+1+1", item_id: "follows:1" },
+      { item_kind: "sop_step", step_no: 2, item_id: "step:2" },
+      { item_kind: "sop_exception", case_id: "case:1", activity: "verbal_discount", item_id: "exception:1" },
+      { item_kind: "handoff_edge", to_role: "<script>alert(1)</script>", item_id: "handoff:1" },
+      { item_kind: "unknown", domain: "must not export", item_id: "unknown:1" },
+    ],
+  };
+
+  const exported = buildRuleInductionExport(session, "json");
+  const result = JSON.parse(exported.text);
+  assert.equal(exported.allowed, true);
+  assert.deepEqual(Object.keys(result).slice(0, 19), [
+    "schema", "watermark", "status", "method", "model_called", "model_trained",
+    "dpo_executed", "approved", "customer_signed", "frequency_is_preference",
+    "department_inference", "draft_label", "agents", "preference_pairs", "reason_codes",
+    "rule_candidates", "architecture_sop_review_draft", "trace", "audit",
+  ]);
+  assert.deepEqual(Object.keys(result).slice(19), [
+    "situation_schema", "evaluation_replay_list",
+  ]);
+  assert.deepEqual(result.situation_schema, {
+    schema_kind: "observed_situation_schema",
+    status: "observed_draft",
+    draft_label: "观测草案｜未签认｜不是客户现行 SOP",
+    department_inference: "not_inferred",
+    observed_sop_steps: [
+      { step_no: 1, activity: "<script>alert(1)</script>", item_id: "step:1" },
+      { step_no: 2, activity: null, item_id: "step:2" },
+    ],
+    observed_paths: [{ path: ["verbal_discount", "+1+1"], item_id: "path:1" }],
+    observed_exceptions: [{ case_id: "case:1", activity: "verbal_discount", item_id: "exception:1" }],
+    observed_role_lanes: [{ role: "+1+1", item_id: "lane:1" }],
+    observed_follows_edges: [{
+      from_activity: "verbal_discount",
+      to_activity: "+1+1",
+      item_id: "follows:1",
+    }],
+    observed_handoff_edges: [{
+      from_role: null,
+      to_role: "<script>alert(1)</script>",
+      item_id: "handoff:1",
+    }],
+    absent_handbook_fields: [
+      "domain", "objective", "available_facts", "evidence_refs", "missing_facts",
+      "constraint_version", "captured_at",
+    ],
+  });
+  assert.equal(Object.hasOwn(result.situation_schema, "domain"), false);
+  assert.equal(Object.hasOwn(result.situation_schema, "objective"), false);
+
+  assert.equal(result.evaluation_replay_list.length, session.pairs.length);
+  assert.deepEqual(result.evaluation_replay_list.map((entry) => entry.pair_id), [
+    "pair:unanswered", "pair:tie", "pair:unable", "pair:more-info",
+  ]);
+  const sharedKeys = [
+    "pair_id", "option_a_path", "option_b_path", "presentation_order", "choice",
+    "chosen_path", "retained_gap", "attribution_answers",
+  ];
+  for (let index = 0; index < result.preference_pairs.length; index += 1) {
+    const preference = result.preference_pairs[index];
+    const replay = result.evaluation_replay_list[index];
+    assert.deepEqual(
+      Object.fromEntries(sharedKeys.map((key) => [key, replay[key]])),
+      preference,
+    );
+    assert.equal(replay.scored, false);
+    assert.equal(replay.evaluation_note, "回放清单，不是评测得分");
+    assert.equal(replay.replay_status, replay.choice === null ? "unanswered" : "recorded");
+  }
+  assert.deepEqual(result.evaluation_replay_list.map((entry) => entry.replay_status), [
+    "unanswered", "recorded", "recorded", "recorded",
+  ]);
+  assert.deepEqual(result.evaluation_replay_list.map((entry) => entry.retained_gap), [
+    false, false, true, true,
+  ]);
+  assert.equal(result.model_trained, false);
+  assert.equal(result.dpo_executed, false);
+  assert.equal(result.approved, false);
+  assert.equal(result.customer_signed, false);
+
+  const markdown = buildRuleInductionExport(session, "markdown").text;
+  assert.equal(markdown.includes("## 情境 schema"), true);
+  assert.equal(markdown.includes("## 评测用回放清单"), true);
+  assert.equal(markdown.includes("未批准｜未训练模型｜不是客户现行 SOP"), true);
+  assert.equal(session.draft_items[2].path[0], "verbal_discount");
 });

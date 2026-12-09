@@ -119,6 +119,80 @@ function ruleReviewDraft(items) {
   };
 }
 
+function ruleDraftField(item, key, fallback = null) {
+  return isRuleRecord(item) && item[key] !== undefined
+    ? cloneRuleValue(item[key])
+    : fallback;
+}
+
+function ruleSituationSchema(items, status) {
+  return {
+    schema_kind: "observed_situation_schema",
+    status,
+    draft_label: RULE_DRAFT_LABEL,
+    department_inference: "not_inferred",
+    observed_sop_steps: items
+      .filter((item) => isRuleRecord(item) && item.item_kind === "sop_step")
+      .map((item) => ({
+        step_no: ruleDraftField(item, "step_no"),
+        activity: ruleDraftField(item, "activity"),
+        item_id: ruleDraftField(item, "item_id"),
+      })),
+    observed_paths: items
+      .filter((item) => isRuleRecord(item) && item.item_kind === "sop_variant")
+      .map((item) => ({
+        path: Array.isArray(item.path) ? cloneRuleValue(item.path) : [],
+        item_id: ruleDraftField(item, "item_id"),
+      })),
+    observed_exceptions: items
+      .filter((item) => isRuleRecord(item) && item.item_kind === "sop_exception")
+      .map((item) => ({
+        case_id: ruleDraftField(item, "case_id"),
+        activity: ruleDraftField(item, "activity"),
+        item_id: ruleDraftField(item, "item_id"),
+      })),
+    observed_role_lanes: items
+      .filter((item) => isRuleRecord(item) && item.item_kind === "architecture_lane")
+      .map((item) => ({
+        role: ruleDraftField(item, "role"),
+        item_id: ruleDraftField(item, "item_id"),
+      })),
+    observed_follows_edges: items
+      .filter((item) => isRuleRecord(item) && item.item_kind === "follows_edge")
+      .map((item) => ({
+        from_activity: ruleDraftField(item, "from_activity"),
+        to_activity: ruleDraftField(item, "to_activity"),
+        item_id: ruleDraftField(item, "item_id"),
+      })),
+    observed_handoff_edges: items
+      .filter((item) => isRuleRecord(item) && item.item_kind === "handoff_edge")
+      .map((item) => ({
+        from_role: ruleDraftField(item, "from_role"),
+        to_role: ruleDraftField(item, "to_role"),
+        item_id: ruleDraftField(item, "item_id"),
+      })),
+    absent_handbook_fields: [
+      "domain",
+      "objective",
+      "available_facts",
+      "evidence_refs",
+      "missing_facts",
+      "constraint_version",
+      "captured_at",
+    ],
+  };
+}
+
+function ruleEvaluationReplay(preferencePair) {
+  const replay = cloneRuleValue(preferencePair);
+  return {
+    ...replay,
+    replay_status: replay.choice === null ? "unanswered" : "recorded",
+    scored: false,
+    evaluation_note: "回放清单，不是评测得分",
+  };
+}
+
 function emptyRuleAudit() {
   return {
     pair_count: 0,
@@ -155,6 +229,7 @@ function ruleMarkers(status) {
 
 export function buildRuleInduction(session) {
   const observed = isRuleRecord(session) && session.status === "observed_draft";
+  const status = observed ? "observed_draft" : "insufficient_observation";
   const pairs = observed && Array.isArray(session.pairs) ? session.pairs : [];
   const draftItems = observed && Array.isArray(session.draft_items) ? session.draft_items : [];
   const preferencePairs = pairs.map(rulePreferencePair);
@@ -232,7 +307,7 @@ export function buildRuleInduction(session) {
   ruleCandidates.sort((left, right) => compareRuleCode(left.rule_id, right.rule_id));
 
   return {
-    ...ruleMarkers(observed ? "observed_draft" : "insufficient_observation"),
+    ...ruleMarkers(status),
     preference_pairs: preferencePairs,
     reason_codes: reasonCodes,
     rule_candidates: ruleCandidates,
@@ -249,6 +324,8 @@ export function buildRuleInduction(session) {
       })),
     },
     audit,
+    situation_schema: ruleSituationSchema(draftItems, status),
+    evaluation_replay_list: preferencePairs.map(ruleEvaluationReplay),
   };
 }
 
@@ -279,6 +356,8 @@ function buildRuleMarkdown(result) {
   lines.push(
     ...ruleMarkdownSection("架构/SOP 审阅稿", result.architecture_sop_review_draft),
     ...ruleMarkdownSection("trace", result.trace),
+    ...ruleMarkdownSection("情境 schema", result.situation_schema),
+    ...ruleMarkdownSection("评测用回放清单", result.evaluation_replay_list),
   );
   return `${lines.join("\n").trimEnd()}\n`;
 }
