@@ -510,3 +510,37 @@ test("business discovery UI uses activity node labels and keeps the discovery en
   const actual = createHash("sha256").update(engine).digest("hex");
   assert.equal(actual, "c8d1473aef51e601f650322d4ae941560927c1a3dc03bfc1857dd1c5f3421b4b");
 });
+
+test("business discovery UI labels observed path variants and localizes their case count", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+
+  assert.equal(
+    ui.includes('text: `${variant.path.map(activityLabel).join(" → ")}；观测个案：${variant.case_count}`'),
+    true,
+  );
+  assert.equal(
+    ui.includes('text: `${variant.path.join(" → ")}；case_count: ${variant.case_count}`'),
+    false,
+  );
+});
+
+test("business discovery UI localizes profile summary while retaining the activities prefix", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+
+  assert.equal(
+    ui.includes('const discoveryStatus = discovery.status === "observed_draft" ? "观测草案" : discovery.status;'),
+    true,
+  );
+  assert.equal(ui.includes('`状态：${discoveryStatus}`'), true);
+  assert.equal(
+    ui.includes('`确定事件：${discovery.profile.determined_event_count}`'),
+    true,
+  );
+  assert.equal(ui.includes('`观测个案：${discovery.profile.case_count}`'), true);
+  assert.equal(
+    ui.includes('`activities: ${discovery.profile.activities.map((item) => `${activityLabel(item.activity)} (${item.event_count})`).join(", ") || "（无）"}`'),
+    true,
+  );
+  assert.equal(ui.includes('`活动：${discovery.profile.activities'), false);
+  assert.equal(ui.includes("inner" + "HTML"), false);
+});
