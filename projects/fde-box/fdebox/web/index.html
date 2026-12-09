@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Muxi FDE Box · 离线送审工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">跳到工作台</a>
+  <header class="top">
+    <div class="frame top-inner">
+      <a href="#" class="brand"><span class="mark" aria-hidden="true"></span>Muxi FDE Box</a>
+      <nav aria-label="主导航">
+        <a href="#workspace">工作台</a><a href="#evaluation">回放评测</a><a href="#blueprint">场景蓝图</a>
+      </nav>
+      <span class="signal">本机运行</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="frame hero-inner">
+        <div>
+          <p class="eyebrow">离线 FDE 工作台</p>
+          <h1>送审前，把资料<br>核对清楚。</h1>
+          <p class="intro">将授权资料、版本和业务事件归在同一笔记录里。发现缺件或错版，补正后经人工复核，交付带出处的结果。</p>
+          <a class="button primary" href="#workspace">进入工作台 <span aria-hidden="true">↓</span></a>
+        </div>
+        <div class="hero-flow" aria-label="资料预检工作链">
+          <div class="flow-top"><span class="flow-dot"></span> 送审资料预检 <span id="flow-case">S06</span></div>
+          <ol class="flow-list">
+            <li data-flow="0"><b>01</b><div><strong>授权资料进入</strong><small>保留批准范围与原始快照</small></div></li>
+            <li data-flow="1"><b>02</b><div><strong>证据与规则核对</strong><small>定位缺项、版本和字段差异</small></div></li>
+            <li data-flow="2"><b>03</b><div><strong>人工复核</strong><small>将复核结果绑定当前批次</small></div></li>
+            <li data-flow="3"><b>04</b><div><strong>导出交付记录</strong><small>本地下载，人工交接</small></div></li>
+          </ol>
+          <div class="flow-bottom"><span class="tiny-dot"></span> 文件与账本保存在本机</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="frame content">
+      <section id="workspace" aria-labelledby="work-heading">
+        <div class="section-title">
+          <div><p class="eyebrow">送审资料预检</p><h2 id="work-heading">工作台</h2></div>
+          <label class="case-label">当前资料包<select id="case-select" aria-label="当前资料包"><option value="">暂无资料包</option></select></label>
+        </div>
+
+        <div class="import-grid">
+          <article class="card">
+            <h3>开始一笔合成演练</h3>
+            <p>先导入问题版，查看设备参数差异和缺件。随后导入补正版本，完成同一资料包的人工复核。</p>
+            <div class="actions demo-actions">
+              <button type="button" id="demo-needs-fix" class="button primary">导入问题版</button>
+              <button type="button" id="demo-ready" class="button secondary">导入补正版</button>
+              <a href="/api/demo/ready" download="wl-042-example.json">下载示例</a>
+            </div>
+          </article>
+          <article class="card">
+            <h3>导入获准的本地资料包</h3>
+            <form id="import-form">
+              <div class="form-row">
+                <label>导入人<input id="importer" required maxlength="80" placeholder="填写姓名或岗位"></label>
+                <label>JSON 文件<input id="bundle-file" type="file" required accept=".json,application/json"></label>
+              </div>
+              <label class="checkbox"><input id="consent" type="checkbox" required>我已核对授权编号、资料范围和有效期</label>
+              <button class="button secondary" type="submit">导入资料包</button>
+            </form>
+          </article>
+        </div>
+        <p id="notice" class="notice" role="status"></p>
+        <div id="empty" class="empty">导入后可查看预检问题、业务事件、证据版本和交付记录。</div>
+        <div id="case-view" hidden>
+          <div id="case-summary" class="summary"></div>
+          <div class="tabs" aria-label="资料包视图">
+            <button type="button" data-tab="checks" aria-pressed="true">资料预检</button>
+            <button type="button" data-tab="timeline" aria-pressed="false">流程回放</button>
+            <button type="button" data-tab="evidence" aria-pressed="false">证据与版本</button>
+            <button type="button" data-tab="review" aria-pressed="false">复核与交付</button>
+          </div>
+          <div id="panel" class="panel card"></div>
+        </div>
+      </section>
+
+      <section id="evaluation" aria-labelledby="eval-heading">
+        <div class="section-title">
+          <div><p class="eyebrow">回放评测</p><h2 id="eval-heading">用预期结果检验规则</h2></div>
+          <button type="button" class="button primary" id="run-eval">运行合成评测</button>
+        </div>
+        <p class="section-copy">重放已知样本，逐项核对发现的问题、有效事件、重复和隔离数量。生产准确率、实际工时和改造收益需在真实试点测量。</p>
+        <div id="eval-result" aria-live="polite"></div>
+      </section>
+
+      <section id="blueprint" aria-labelledby="blue-heading">
+        <div class="section-title"><div><p class="eyebrow">产品蓝图</p><h2 id="blue-heading">16 个场景</h2></div></div>
+        <div id="scenes" class="scene-grid"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="frame footer"><strong>Muxi FDE Box</strong><span>授权资料 · 本地 SQLite · 人工交接</span></footer>
+</body>
+</html>
