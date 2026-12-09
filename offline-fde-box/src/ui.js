@@ -1903,7 +1903,7 @@ export function mountEvidenceBox(doc, env) {
     const follows = h("div", { class: "mono" }, [
       h("p", {
         text: `direct_follows: ${discovery.architecture.follows_edges
-          .map((edge) => `${edge.from_activity} → ${edge.to_activity} (${edge.count})`)
+          .map((edge) => `${activityLabel(edge.from_activity)} → ${activityLabel(edge.to_activity)} (${edge.count})`)
           .join("；") || "（无）"}`,
       }),
       h("p", {
