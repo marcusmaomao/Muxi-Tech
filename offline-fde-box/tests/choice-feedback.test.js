@@ -415,3 +415,58 @@ test("offline artifact wires choice feedback after discovery and exposes the in-
   assert.equal((html.match(new RegExp("buildEvidenceDrilldownFromReport\\(", "g")) || []).length, 2);
   assert.match(html, /connect-src 'none'/);
 });
+
+test("choice feedback screen maps observed activity labels without changing machine-coded records", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.match(
+    ui,
+    /discovery\.architecture\.activity_nodes\.map\(\(node\) => \[node\.activity, node\.label\]\)/,
+  );
+  for (const sourcePath of [
+    "formatPath(pair.option_a.path)",
+    "formatPath(pair.option_b.path)",
+    "formatAttributionOptionLabel(item)",
+    "formatDraftItemScreenLabel(item)",
+    "活动次数不同：",
+    "SOP 步骤",
+    "直接跟随：",
+  ]) assert.equal(ui.includes(sourcePath), true, sourcePath);
+  assert.equal(ui.includes('text: `A：${formatPath(pair.option_a.path)}`'), true);
+  assert.equal(ui.includes('text: `B：${formatPath(pair.option_b.path)}`'), true);
+});
+
+test("rule induction screen uses Chinese audit fields and candidate main text", () => {
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  for (const label of [
+    "配对题数",
+    "已作答",
+    "未作答",
+    "明确选择",
+    "平局",
+    "保留缺口",
+    "信息不足",
+    "冲突数",
+    "规则候选（草案）",
+    "状态：",
+    "冲突悬置",
+  ]) assert.equal(ui.includes(label), true, label);
+  assert.equal(ui.includes("formatRuleCandidateMainText(candidate)"), true);
+  assert.equal(ui.includes('candidate.status === "draft" ? "草案"'), true);
+});
+
+test("customer-visible label UI preserves locked engines and textContent safety", async () => {
+  const { createHash } = await import("node:crypto");
+  const digest = (relativePath) => createHash("sha256")
+    .update(fs.readFileSync(path.join(root, relativePath)))
+    .digest("hex");
+  assert.equal(
+    digest("src/choice-feedback.js"),
+    "713e70b5300b3d83e0b3b7aa9349f6d7b606d2a3d9895535fc9faa6e5c8bbf42",
+  );
+  assert.equal(
+    digest("src/rule-induction.js"),
+    "0bfabeb257848c4cb07a2af15880297784840fbc10511fe286c9e0c709897ca2",
+  );
+  const ui = fs.readFileSync(path.join(root, "src/ui.js"), "utf8");
+  assert.equal(ui.includes("inner" + "HTML"), false);
+});

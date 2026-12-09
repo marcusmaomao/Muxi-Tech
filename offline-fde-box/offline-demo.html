@@ -8611,6 +8611,61 @@ function mountEvidenceBox(doc, env) {
     choiceFeedback.replaceChildren();
     if (!session) return;
 
+    const discovery = buildBusinessDiscoveryFromReport(state.qualityReport);
+    const activityLabels = new Map(
+      discovery.architecture.activity_nodes.map((node) => [node.activity, node.label]),
+    );
+    const activityLabel = (activity) => activityLabels.get(activity) || activity;
+    const formatPath = (path) => path.map(activityLabel).join(" → ");
+    const formatAttributionOptionLabel = (option) => {
+      const prefix = "activity_count_differs:";
+      if (!option.option_id.startsWith(prefix)) return option.label;
+      return `活动次数不同：${activityLabel(option.option_id.slice(prefix.length))}`;
+    };
+    const formatDraftItemScreenLabel = (item) => {
+      if (item.item_kind === "sop_step") {
+        return `SOP 步骤 ${item.step_no}：${activityLabel(item.activity)}`;
+      }
+      if (item.item_kind === "sop_variant") {
+        return `SOP 观测路径：${formatPath(item.path)}`;
+      }
+      if (item.item_kind === "sop_exception") {
+        return `SOP 观测例外：${item.case_id} / ${activityLabel(item.activity)}`;
+      }
+      if (item.item_kind === "architecture_lane") return `架构泳道：${item.role}`;
+      if (item.item_kind === "follows_edge") {
+        return `直接跟随：${activityLabel(item.from_activity)} → ${activityLabel(item.to_activity)}`;
+      }
+      if (item.item_kind === "handoff_edge") {
+        return `角色交接：${item.from_role} → ${item.to_role}`;
+      }
+      return item.label;
+    };
+    const formatRuleCandidateMainText = (candidate) => {
+      const countPrefix = "activity_count_differs:";
+      if (candidate.reason_code.startsWith(countPrefix)) {
+        const activity = activityLabel(candidate.reason_code.slice(countPrefix.length));
+        if (candidate.direction === "prefer_higher_count") {
+          return `规则候选（草案）：活动次数不同「${activity}」时，偏向次数更高的一侧`;
+        }
+        if (candidate.direction === "prefer_lower_count") {
+          return `规则候选（草案）：活动次数不同「${activity}」时，偏向次数更低的一侧`;
+        }
+      }
+      if (candidate.reason_code === "activity_order_differs"
+        && candidate.direction.startsWith("prefer_path:")) {
+        try {
+          const path = JSON.parse(candidate.direction.slice("prefer_path:".length));
+          if (Array.isArray(path) && path.every((activity) => typeof activity === "string")) {
+            return `规则候选（草案）：活动顺序不同时，偏向路径「${formatPath(path)}」`;
+          }
+        } catch {
+          // Keep an unknown machine shape on the secondary line for manual review.
+        }
+      }
+      return "规则候选（草案）：规则形态待人工核对";
+    };
+
     const agentCards = h("div", { class: "cases", id: "choice-feedback-agents" });
     for (const agent of session.agents) {
       agentCards.append(h("div", { class: "case" }, [
@@ -8632,8 +8687,8 @@ function mountEvidenceBox(doc, env) {
       const card = h("article", { class: "case" });
       card.append(
         h("h4", { text: `观测路径配对｜差异距离 ${pair.difference_distance}` }),
-        h("p", { class: "mono", text: `A｜${pair.option_a.path.join(" → ")}` }),
-        h("p", { class: "mono", text: `B｜${pair.option_b.path.join(" → ")}` }),
+        h("p", { class: "mono", text: `A：${formatPath(pair.option_a.path)}` }),
+        h("p", { class: "mono", text: `B：${formatPath(pair.option_b.path)}` }),
       );
       const choices = h("div", { class: "actions" });
       for (const [value, label] of pairChoiceLabels) {
@@ -8669,7 +8724,7 @@ function mountEvidenceBox(doc, env) {
               "aria-pressed": pair.attribution_answers[question.question_id] === item.option_id
                 ? "true"
                 : "false",
-              text: item.label,
+              text: formatAttributionOptionLabel(item),
               on: {
                 click: () => {
                   state.choiceFeedbackSession = recordAttribution(
@@ -8706,7 +8761,9 @@ function mountEvidenceBox(doc, env) {
     ];
     const draftItems = h("div", { class: "cases", id: "choice-feedback-draft-items" });
     for (const item of session.draft_items) {
-      const card = h("article", { class: "case" }, [h("p", { text: item.label })]);
+      const card = h("article", { class: "case" }, [
+        h("p", { text: formatDraftItemScreenLabel(item) }),
+      ]);
       const choices = h("div", { class: "actions" });
       for (const [value, label] of feedbackLabels) {
         choices.append(h("button", {
@@ -8738,22 +8795,23 @@ function mountEvidenceBox(doc, env) {
     inductionSummary.append(h("p", {
       class: "mono",
       text: [
-        `pair_count: ${induction.audit.pair_count}`,
-        `answered_count: ${induction.audit.answered_count}`,
-        `unanswered_count: ${induction.audit.unanswered_count}`,
-        `decisive_count: ${induction.audit.decisive_count}`,
-        `tie_count: ${induction.audit.tie_count}`,
-        `retained_gap_count: ${induction.audit.retained_gap_count}`,
-        `insufficient_information_count: ${induction.audit.insufficient_information_count}`,
-        `conflict_count: ${induction.audit.conflict_count}`,
+        `配对题数：${induction.audit.pair_count}`,
+        `已作答：${induction.audit.answered_count}`,
+        `未作答：${induction.audit.unanswered_count}`,
+        `明确选择：${induction.audit.decisive_count}`,
+        `平局：${induction.audit.tie_count}`,
+        `保留缺口：${induction.audit.retained_gap_count}`,
+        `信息不足：${induction.audit.insufficient_information_count}`,
+        `冲突数：${induction.audit.conflict_count}`,
       ].join("；"),
     }));
     const candidateList = h("div", { class: "cases", id: "rule-induction-candidates" });
     for (const candidate of induction.rule_candidates) {
       candidateList.append(h("article", { class: "case" }, [
+        h("p", { text: formatRuleCandidateMainText(candidate) }),
         h("p", { class: "mono", text: candidate.rule_id }),
         h("p", {
-          text: `status: ${candidate.status}；支持数: ${candidate.support_count}；反对数: ${candidate.oppose_count}；${candidate.conflict_suspended ? "冲突悬置" : "无冲突悬置"}`,
+          text: `状态：${candidate.status === "draft" ? "草案" : candidate.status}；支持数：${candidate.support_count}；反对数：${candidate.oppose_count}；${candidate.conflict_suspended ? "冲突悬置" : "无冲突悬置"}`,
         }),
       ]));
     }
