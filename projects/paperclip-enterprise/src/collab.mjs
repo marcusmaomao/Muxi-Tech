@@ -13,7 +13,7 @@ function human(rows, id) {
     rows.some(r => r.agent_id === null && r.member_owner === id && r.effective && r.consent === 'accepted')
 }
 
-async function authorize(client, ctx, resource = ctx.resource) {
+export async function authorize(client, ctx, resource = ctx.resource) {
   const rows = await roomRoster(client, { tenant_id: ctx.tenant_id, resource })
   if (!rows.length) fail(404, 'room_not_found')
   const allowed = ctx.kind === 'employee' ? human(rows,ctx.person_id) :
@@ -74,6 +74,7 @@ export async function listMessages(client, ctx, params) {
 
 export async function askQuestion(client, ctx) {
   const rows = await authorize(client,ctx)
+  if (rows[0].closed_at !== null) fail(409, 'room_closed')
   const { target_person_id, prompt, options = [], task_id } = ctx.body
   if (!text(target_person_id) || !human(rows,target_person_id)) fail(422, 'invalid_target_person_id')
   if (!text(prompt) || !strings(options)) fail(422, 'invalid_question')
@@ -113,7 +114,7 @@ export async function needsYou(client, { tenant_id, person_id }) {
   const { rows: open_questions } = await client.query(`SELECT * FROM pcx.human_question
     WHERE tenant_id=$1 AND target_person_id=$2 AND status='open' ORDER BY created_at,question_id`,
   [tenant_id,person_id])
-  const { rows: pending_seat_consents } = await client.query(`SELECT s.* FROM pcx.plan_seat s
+  const { rows: pending_seat_consents } = await client.query(`SELECT s.*,p.business_no FROM pcx.plan_seat s
     JOIN pcx.room_plan p ON p.tenant_id=s.tenant_id AND p.plan_id=s.plan_id
     WHERE s.tenant_id=$1 AND s.owner_id=$2 AND s.selected AND s.decision='pending' AND p.state='inviting'
       AND (s.expires_at IS NULL OR s.expires_at>clock_timestamp()) ORDER BY p.created_at,s.seat_id`,

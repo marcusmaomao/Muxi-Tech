@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { sample, invalid } from './sample.mjs'
 import { preflight } from '../src/preflight.mjs'
 import { authenticate, issueTestToken } from '../src/auth.mjs'
+import { createMockFeishuBridge } from '../src/feishu_bridge.mjs'
 import { mockAdapters } from '../src/adapters.mjs'
 
 const check = (data, day = '2026-12-26') =>
@@ -65,4 +66,26 @@ test('private channel retries preserve existing members and report only new addi
   await paperclip.addMember('channel', 'new')
   await paperclip.removeMember('channel', 'new')
   assert.deepEqual(await paperclip.listMembers('channel'), ['original'])
+})
+
+test('mock Feishu failures are single-use and snapshots cannot change membership or delivery history', async () => {
+  const feishu = createMockFeishuBridge()
+  const input = { name:'room',owner_id:'a',members:['b','a'],group_scope:'internal' }
+  feishu.failNextCreateChat('offline')
+  await assert.rejects(feishu.createChat(input),/offline/)
+  assert.deepEqual(feishu.listChats(),[])
+  const { chat_id } = await feishu.createChat(input)
+  await feishu.addMembers(chat_id,['c','b'])
+  feishu.listChats()[0].members.push('other')
+  assert.deepEqual(await feishu.listMembers(chat_id),['a','b','c'])
+  feishu.injectDriftMembers(chat_id,['other'])
+  feishu.removeMembers(chat_id,['other'])
+  assert.deepEqual(await feishu.listMembers(chat_id),['a','b','c'])
+  feishu.setChatMembers(chat_id,['a'])
+  assert.deepEqual(await feishu.listMembers(chat_id),['a'])
+  const payload = { text:'hi' }
+  await feishu.sendMessage(chat_id,payload)
+  payload.text = 'changed'
+  feishu.getOutbox()[0].payload.text = 'changed'
+  assert.equal(feishu.getOutbox()[0].payload.text,'hi')
 })

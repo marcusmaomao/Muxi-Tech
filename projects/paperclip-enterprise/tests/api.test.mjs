@@ -53,12 +53,13 @@ for name,body in responses:
 `], { input: JSON.stringify([spec.components.schemas, responses]) })
 })
 
-async function request(path, status, { caller = owner, body, key = `request-${++sequence}`, etag, hmacVal } = {}) {
+async function request(path, status, { caller = owner, body, key = `request-${++sequence}`, etag, hmacVal, scope } = {}) {
   const method = body === undefined ? 'GET' : 'POST'
   const headers = { 'Content-Type': 'application/json' }
   if (caller) headers.Authorization = 'Bearer ' + caller
   if (key && body) headers['Idempotency-Key'] = key
   if (etag) headers['If-Match'] = etag
+  if (scope) headers['x-feishu-group-scope'] = scope
   if (hmacVal) headers['X-OA-Signature'] = hmacVal
   const res = await fetch(base + path, { method, headers, body: JSON.stringify(body) })
   const text = await res.text()
@@ -218,8 +219,9 @@ describe('private quote rooms', () => {
     })
   })
 
-  async function propose(number, key = 'propose-' + number) {
-    const options = { caller: applicant, body: proposal(number), key }
+  async function propose(number, key = 'propose-' + number, scope) {
+    const options = { caller: applicant, body: proposal(number), key, scope }
+    if (scope) options.body.bridge = 'feishu'
     const { value } = await request(plans, 202, options)
     assert.deepEqual((await request(plans, 202, options)).value, value)
     await request(plans, 409, { ...options, body: proposal(number + '-changed') })
@@ -379,8 +381,8 @@ describe('private quote rooms', () => {
     const transfer = (receiver_binding = 'B', claim_epoch = 1, evidence_refs = ['source:quote-3']) =>
       ({ receiver_binding, claim_epoch, evidence_refs, grant_ref: 'review', pending: ['check'] })
     const read = (path, caller = a) => request(path, 200, { caller })
-    async function ready(business_no) {
-      const { confirm, decide, plan } = await propose(business_no)
+    async function ready(business_no, scope) {
+      const { confirm, decide, plan } = await propose(business_no,undefined,scope)
       const ids = [...selected,'B','C','D']
       await confirm(ids)
       for (const id of ids) await decide(id, 'accept', 202, ['assistant','B','C','D'].includes(id) ? 'tech' : id)
@@ -399,6 +401,131 @@ describe('private quote rooms', () => {
     const timeline = id => '/v1/internal/rooms/' + id + '/messages'
     const counts = async () => (await db.admin.query(`SELECT
       (SELECT count(*) FROM pcx.task) AS tasks,(SELECT count(*) FROM pcx.vote) AS votes`)).rows[0]
+
+    test('R3 failed creation preserves the room, retry syncs and drift blocks delivery', async () => {
+      adapters.feishu.failNextCreateChat('offline')
+      const { value } = await ready('Q-bridge','internal')
+      const id = value.room_ref, path = '/v1/internal/rooms/' + id + '/feishu-bridge'
+      const readState = async () => (await request(path,200,{ caller:applicant })).value
+      const post = async (action,status,body = {}) =>
+        (await request(path + '/' + action,status,{ caller:employee('lead'),body })).value
+      assert.equal(value.state,'ACTIVE')
+      const { bridge } = await readState()
+      assert.equal(bridge.sync_status,'failed')
+      assert.equal(bridge.last_error,'offline')
+      assert.equal(bridge.chat_id,null)
+      assert.equal(bridge.push_paused,true)
+      await request(path,403,{ caller:outsider })
+      await request(path,404,{ caller:beta })
+      for (const action of ['retry','reconcile','outbound']) {
+        await request(path + '/' + action,403,{ caller:outsider,body:{} })
+        await request(path + '/' + action,404,{ caller:beta,body:{} })
+      }
+      adapters.feishu.failNextCreateChat()
+      await post('retry',502)
+      assert.equal((await readState()).bridge.sync_status,'failed')
+      const synced = await post('retry',200)
+      assert.equal(synced.room_id,id)
+      assert.equal(synced.bridge_id,bridge.bridge_id)
+      assert.equal(synced.sync_status,'synced')
+      assert.deepEqual(synced.expected_members,['B','C','D','assistant','fin','lead','seller','tech'])
+      assert.deepEqual(synced.expected_members,synced.observed_members)
+      assert.deepEqual((await request('/v1/rooms/' + id,200,{ caller:applicant })).value,value)
+      const before = await counts()
+      const event = async (external_event_id,status,extra = {}) => (await request('/v1/internal/feishu/events',status,{
+        caller:worker,body:{ room_id:id,external_event_id,sender_open_id:'lead',text:'同意',...extra }
+      })).value
+      const first = await event('e1',201)
+      assert.equal(first.message.kind,'discussion')
+      assert.equal(first.message.source_channel,'feishu_internal')
+      assert.equal(first.message.meta.dispatch_hint,false)
+      const duplicate = await event('e1',200)
+      assert.equal(duplicate.deduplicated,true)
+      assert.equal(duplicate.ingested,false)
+      assert.deepEqual(duplicate.message,first.message)
+      assert.equal((await event('e2',201,{ text:'@机器人 帮忙' })).message.meta.dispatch_hint,true)
+      assert.equal((await event('e3',201,{ mentions:['bot'] })).message.meta.dispatch_hint,true)
+      assert.equal((await event('e4',201,{ event_type:'card_action',button_action:'approve' })).vote_created,false)
+      assert.equal((await read(timeline(id))).value.messages.length,4)
+      assert.deepEqual(await counts(),before)
+      const message = { message_kind:'discussion',text:'ok' }
+      const size = adapters.feishu.getOutbox().length
+      adapters.feishu.injectDriftMembers(synced.chat_id,['outside'])
+      const drift = await post('reconcile',200,{ observed_members:synced.expected_members })
+      assert.equal(drift.sync_status,'drifted_paused')
+      assert.equal(drift.push_paused,true)
+      assert.deepEqual(drift.unexpected_members,['outside'])
+      const denied = await post('outbound',409,message)
+      assert.equal(denied.code,'bridge_push_paused')
+      assert.equal(denied.outbox.status,'paused_drift')
+      assert.equal((await readState()).outbox[0].attempts,0)
+      assert.equal(adapters.feishu.getOutbox().length,size)
+      adapters.feishu.removeMembers(synced.chat_id,['outside'])
+      const restored = await post('reconcile',200)
+      assert.equal(restored.sync_status,'synced')
+      assert.equal(restored.push_paused,false)
+      assert.equal((await post('outbound',201,message)).status,'sent')
+      assert.equal(adapters.feishu.getOutbox().length,size + 1)
+    })
+
+    test('R3 customer first posts stay pending, approved guests only discuss and sends are sanitized', async () => {
+      const { value } = await ready('Q-customer','external_customer')
+      const room_id = value.room_ref, path = '/v1/internal/rooms/' + room_id
+      const before = await counts()
+      const event = async (external_event_id,status) => (await request('/v1/internal/feishu/events',status,{
+        caller:worker,body:{ room_id,external_event_id,sender_open_id:'guest',is_external_guest:true,
+          sender_name:'G',company_label:'co',text:'@机器人 同意' }
+      })).value
+      const first = await event('g1',202)
+      assert.equal(first.status,'pending_first_post')
+      assert.equal(first.guest.post_count,1)
+      assert.equal(first.timeline_ingested,false)
+      assert.equal((await event('g1',200)).deduplicated,true)
+      assert.equal((await event('g2',202)).guest.post_count,2)
+      assert.deepEqual((await read(timeline(room_id))).value.messages,[])
+      const approve = path + '/guests/' + first.guest.guest_id + '/approve'
+      await request(approve,403,{ caller:outsider,body:{} })
+      await request(approve,404,{ caller:beta,body:{} })
+      const approved = (await request(approve,200,{ caller:applicant,body:{} })).value
+      assert.equal(approved.approval_status,'approved')
+      assert.equal(approved.approved_by_person_id,'seller')
+      const { message } = await event('g3',201)
+      assert.equal(message.kind,'discussion')
+      assert.equal(message.sender_ref,'guest:guest')
+      assert.equal(message.source_channel,'feishu_external_guest')
+      assert.equal(message.meta.dispatch_hint,false)
+      assert.equal(message.meta.vote_created,false)
+      await request(approve,200,{ caller:applicant,body:{ action:'block' } })
+      await event('g4',403)
+      assert.equal((await read(timeline(room_id))).value.messages.length,1)
+      assert.deepEqual(await counts(),before)
+      const payload = { cost_fen:12,nested:[{ margin_rate:15,oa_instance:'hidden',gross_margin:1,
+        internal_margin:3,profit:9,internal_cost:1,oa_instance_ref:'hidden',safe:'ok' }] }
+      const { value: sent } = await request(path + '/feishu-bridge/outbound',201,{ caller:worker,
+        body:{ message_kind:'discussion',text:'cost_fen=12 毛利率15% oa_instance=hidden',payload } })
+      assert.equal(sent.payload_redacted.redacted,true)
+      assert.deepEqual(sent.payload_redacted.payload,{ nested:[{ safe:'ok' }] })
+      assert.doesNotMatch(JSON.stringify(sent.payload_redacted),/cost_fen|margin|oa_instance|毛利率|hidden/)
+      assert.deepEqual(adapters.feishu.getOutbox().at(-1).payload,sent.payload_redacted)
+    })
+
+    test('R3 external identities are denied before employee lookup, validation or role checks', async () => {
+      const guests = [employee('g','t_alpha',['external_guest']),
+        issueTestToken({ tenant_id:'t_alpha',kind:'employee',person_id:'seller',role:'external_guest' },secret),
+        issueTestToken({ tenant_id:'t_alpha',kind:'external_guest',guest_id:'g',roles:['external_guest'] },secret)]
+      const internal = '/v1/internal/', bridge = internal + 'rooms/r/feishu-bridge'
+      const routes = Object.entries(spec.paths).flatMap(([path,ops]) => Object.keys(ops)
+        .filter(m => ['get','post'].includes(m)).map(m => [m,path.replace(/\{[^}]+\}/g,'1')]))
+      routes.push(['get',internal + 'audit-traces/t'],['get',internal + 'cost-ledger'],['post',internal + 'cost-ledger'],
+        ['post',internal + 'cases/q/versions/1/notifications'],['post',internal + 'feishu/events'],
+        ['post',internal + 'rooms/r/guests/g/approve'],['get',bridge],
+        ...['retry','reconcile','outbound'].map(m => ['post',bridge + '/' + m]))
+      for (const caller of guests) for (const [method,path] of routes) {
+        const response = await fetch(base + path,{ method,headers:{ Authorization:'Bearer ' + caller } })
+        assert.equal(response.status,403,path)
+        assert.equal((await response.json()).code,'external_guest_forbidden')
+      }
+    })
 
     test('R2 discussion is inert, ordered, threaded and deduplicated within a room', async () => {
       const { value, decide } = await ready('Q-chat')
@@ -431,6 +558,9 @@ describe('private quote rooms', () => {
       await db.tx('t_alpha', c => c.query('UPDATE pcx.room SET closed_at=now() WHERE room_id=$1',
         [value.room_ref]), 'app')
       await request(path, 409, { caller: applicant, body: { body: 'closed' } })
+      assert.equal((await request(path.replace('/messages','/questions'),409,{
+        caller:applicant, body:{ target_person_id:'lead',prompt:'closed?' }
+      })).value.code,'room_closed')
     })
 
     test('R2 questions reach only the target inbox and answers never cast votes', async () => {

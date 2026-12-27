@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { digest, fail, field } from './common.mjs'
+import { syncBridge } from './feishu_bridge.mjs'
 import { recordOperation } from './directory.mjs'
 
 // Frozen quote template. The instruction is descriptive, never an authority for adding members.
@@ -51,8 +52,9 @@ async function propose(client, ctx) {
   }
   const id = randomUUID()
   await client.query(`INSERT INTO pcx.room_plan
-    (tenant_id,plan_id,project_ref,business_no,owner_id,scope_version,state,instruction,bridge)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [tenant_id,id,project_ref,business_no,person_id,randomUUID(),state,instruction,bridge])
+    (tenant_id,plan_id,project_ref,business_no,owner_id,scope_version,state,instruction,bridge,group_scope)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+  [tenant_id,id,project_ref,business_no,person_id,randomUUID(),state,instruction,bridge,ctx.group_scope ?? 'internal'])
   await client.query(`INSERT INTO pcx.plan_seat(tenant_id,plan_id,seat_id,owner_id,agent_id,role_code)
     SELECT $1,$2,gen_random_uuid()::text,owner_id,agent_id,role_code
     FROM jsonb_to_recordset($3) AS s(owner_id text,agent_id text,role_code text)`,
@@ -62,7 +64,7 @@ async function propose(client, ctx) {
 
 async function load(client, { resource: id, tenant_id }) {
   const { rows } = await client.query(`SELECT p.owner_id AS author,p.project_ref,p.business_no,p.scope_version,
-    p.state,p.revision,s.*,s.expires_at<=clock_timestamp() AS expired,
+    p.state,p.revision,p.bridge,p.group_scope,s.*,s.expires_at<=clock_timestamp() AS expired,
     EXISTS (SELECT 1 FROM pcx.project_member m JOIN pcx.assignment a USING (tenant_id,person_id)
       WHERE m.tenant_id=p.tenant_id AND m.project_ref=p.project_ref AND m.person_id=p.owner_id AND m.active
         AND a.role_code='propose' AND a.valid_from<=now() AND (a.valid_to IS NULL OR a.valid_to>now())) AS author_active
@@ -130,6 +132,8 @@ async function confirm(client, ctx, { plan, seats, state }, candidates) {
   await client.query(`UPDATE pcx.plan_seat SET selected=true,decision='pending',decided_at=NULL,
     scopes='{}',spend_limit_fen=0,expires_at=now()+interval '24 hours'
     WHERE plan_id=$1 AND seat_id=ANY($2)`, [ctx.resource,ids])
+  if (ctx.group_scope) await client.query('UPDATE pcx.room_plan SET group_scope=$2 WHERE plan_id=$1',
+    [ctx.resource,ctx.group_scope])
   await advance(client, ctx.resource, 'inviting')
   return recordOperation(client, ctx, ctx.resource, 'succeeded', 'inviting', { seats: ids })
 }
@@ -181,6 +185,9 @@ async function provision(client, ctx, plan, chosen, paperclip, evidence) {
     FROM pcx.plan_seat WHERE plan_id=$1 AND selected`,
   [id,Object.fromEntries(chosen.map(s => [s.seat_id,s.external]))])
   await advance(client, id, 'ready')
+  if (plan.bridge === 'feishu') await syncBridge(client,ctx.feishu,{
+    tenant_id: ctx.tenant_id, room_id: id, owner_id: plan.author, business_no: plan.business_no
+  },chosen.map(subject),plan.group_scope)
   return recordOperation(client, ctx, id, 'succeeded', 'verified', { ...evidence, channel, added, expected })
 }
 

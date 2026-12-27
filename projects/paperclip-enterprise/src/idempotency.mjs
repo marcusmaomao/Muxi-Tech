@@ -4,7 +4,7 @@ export async function checkIdempotency(client, ctx) {
   const { tenant_id, actor, route, resource, key, body, match } = ctx
   const scope = [tenant_id, actor, route, resource, key]
   // A completed action replays by body even if the caller refreshed its receipt ETag.
-  const hash = digest(['registerQuote','reconcile'].includes(route) ? { body } : { body, match })
+  const hash = digest(['registerQuote','reconcile'].includes(route) ? { body } : { body, match, group_scope: ctx.group_scope })
   // Transaction lock covers the initial miss as well as an existing key.
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(scope)])
   const { rows: [saved] } = await client.query(`SELECT * FROM pcx.idempotency_record

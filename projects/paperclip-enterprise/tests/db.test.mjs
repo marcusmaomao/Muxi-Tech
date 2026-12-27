@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -252,5 +252,36 @@ test('R2 migration replays with forced tenant isolation and employee-only answer
     }, role)
     await assert.rejects(db.tx(t, c => c.query("UPDATE pcx.human_question SET status='expired'"), 'job'),
       { code: '42501' })
+  }
+})
+
+test('R3 bridge migration replays and forces tenant boundaries on every bridge table', async () => {
+  await db.admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='008_r3_feishu_bridge'")
+  await migrate(db.admin)
+  await migrate(db.admin)
+  const inserts = {
+    feishu_group_bridge: "(tenant_id,room_id,bridge_id,owner_person_id) VALUES ($1,'r3',$2,'r3')",
+    external_guest: "(tenant_id,room_id,guest_id,feishu_open_id,display_name) VALUES ($1,'r3',$2,'g','G')",
+    feishu_outbox: "(tenant_id,room_id,outbox_id,message_kind) VALUES ($1,'r3',$2,'discussion')"
+  }
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[Object.keys(inserts)])).rowCount,3)
+  for (const t of tenants) {
+    await db.tx(t,c => c.query("INSERT INTO pcx.person VALUES ($1,'r3','local','r3')",[t]))
+    await db.tx(t,c => c.query("INSERT INTO pcx.room VALUES ($1,'r3','r3','r3')",[t]),'app')
+    for (const [table,values] of Object.entries(inserts))
+      await db.tx(t,c => c.query('INSERT INTO pcx.' + table + values,[t,t]),'job')
+  }
+  for (const [table,values] of Object.entries(inserts)) for (const role of ['app','job','audit']) {
+    await db.tx('t_alpha',async c => {
+      const { rows: [check] } = await c.query('SELECT row_security_active($1::regclass) AS active',['pcx.' + table])
+      assert.equal(check.active,true)
+      const read = async () => (await c.query('SELECT tenant_id FROM pcx.' + table)).rows
+      assert.deepEqual(await read(),[{ tenant_id:'t_alpha' }])
+      await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+      assert.deepEqual(await read(),[])
+    },role)
+    await assert.rejects(db.tx('t_alpha',c => c.query('INSERT INTO pcx.' + table + values,
+      [role === 'audit' ? 't_alpha' : 't_beta','other']),role),{ code:'42501' })
   }
 })

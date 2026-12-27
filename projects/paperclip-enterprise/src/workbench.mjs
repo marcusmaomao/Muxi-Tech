@@ -4,6 +4,7 @@ import { Readable } from 'node:stream'
 import { authenticate, issueTestToken } from './auth.mjs'
 import { withTenantTx } from './db/pool.mjs'
 import { fail, field } from './common.mjs'
+import { roomRoster } from './rooms.mjs'
 import { authorized } from './quotes.mjs'
 
 // An exact allowlist also excludes encoded separators, traversal and dot segments.
@@ -42,7 +43,7 @@ async function session(pool,secret,{ tenant_id,kind,actor }) {
   })
   const claims = kind === 'worker' ? { worker_id: actor } :
     { person_id: actor, roles: actor === 'U01' ? ['employee','directory_admin'] :
-      actor === 'U04' ? ['employee','directory_approver'] : ['employee'] }
+      actor === 'U04' ? ['employee','directory_approver'] : actor === 'U03' ? ['employee','finance'] : ['employee'] }
   return ok({ bearer: issueTestToken({ tenant_id,kind,demo:true,...claims },secret) })
 }
 
@@ -107,10 +108,11 @@ async function drill(pool,auth,b,oa,secret,dispatch) {
 export async function workbench(req,path,pool,secret,adapters,body,dispatch) {
   if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
       !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host) ||
-      req.headers['content-type'] !== 'application/json' ||
+      (req.method === 'POST' && req.headers['content-type'] !== 'application/json') ||
       (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)) fail(403,'local_demo_only')
   if (path === '/workbench/session') return session(pool,secret,body)
   const auth = authenticate(req.headers.authorization,secret)
+  if (auth.kind === 'external_guest') fail(403,'external_guest_forbidden')
   if (!auth.demo || !demoTenants.includes(auth.tenant_id)) fail(403,'invalid_perspective')
   if (path === '/workbench/ledger') {
     const { ledger } = adapters
@@ -121,6 +123,35 @@ export async function workbench(req,path,pool,secret,adapters,body,dispatch) {
     return ok({ writeCount: ledger.writeCount,count: ledger.count(),drop: ledger.dropNextResponse })
   }
   if (auth.kind !== 'employee') fail(403,'forbidden')
+  if (path.startsWith('/_demo/')) return withTenantTx(pool,{ tenantId: auth.tenant_id,roleKind: 'app' },async c => {
+    const { feishu } = adapters
+    const enabled = await c.query(`SELECT 1 FROM pcx.person WHERE person_id=$1 AND active
+      AND has_column_privilege(current_user,'pcx.quote_draft','price_fen','INSERT')`,[auth.person_id])
+    if (!enabled.rowCount) fail(403,'demo_setup_required')
+    const { rows } = await c.query(`SELECT r.room_id,r.business_no,r.owner_id,p.project_ref,b.chat_id,b.expected_members
+      FROM pcx.room r JOIN pcx.room_plan p ON p.tenant_id=r.tenant_id AND p.plan_id=r.room_id
+      LEFT JOIN pcx.feishu_group_bridge b ON b.tenant_id=r.tenant_id AND b.room_id=r.room_id
+      WHERE r.tenant_id=$1 AND r.closed_at IS NULL ORDER BY p.created_at DESC`,[auth.tenant_id])
+    const rooms = []
+    for (const row of rows) {
+      const roster = await roomRoster(c,{ ...auth,resource:row.room_id })
+      const active = roster.filter(r => r.effective && r.consent === 'accepted')
+      if (!(roster[0]?.owner_active && row.owner_id === auth.person_id) &&
+          !active.some(r => !r.agent_id && r.member_owner === auth.person_id)) continue
+      rooms.push({ ...row,members: active.map(r => ({ owner:r.member_owner,agent:r.agent_id })) })
+    }
+    if (path === '/_demo/rooms') return ok({ rooms,mock: !!feishu.injectDriftMembers })
+    if (!feishu.injectDriftMembers) fail(403,'mock_only')
+    if (body.action === 'failNextCreateChat') feishu.failNextCreateChat()
+    else {
+      const room = rooms.find(r => r.room_id === body.room_id)
+      if (!room?.chat_id) fail(404,'chat_not_found')
+      if (body.action === 'injectDriftMembers') feishu.injectDriftMembers(room.chat_id,['uninvited'])
+      else if (body.action === 'clearDriftMembers') feishu.setChatMembers(room.chat_id,room.expected_members)
+      else fail(422,'invalid_fault')
+    }
+    return ok({ action:body.action })
+  })
   if (!valid(body.business_no) || !Number.isInteger(body.version_no) ||
       body.version_no < 1 || body.version_no > 2147483647) fail(422,'invalid_version')
   if (path === '/workbench/draft')
