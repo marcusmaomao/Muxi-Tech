@@ -18,6 +18,9 @@ const secret = randomUUID()
 const employee = (person_id, tenant_id = 't_alpha', roles = ['directory_admin']) =>
   issueTestToken({ kind: 'employee', tenant_id, person_id, roles }, secret)
 const owner = employee('owner'), reviewer = employee('reviewer'), beta = employee('owner','t_beta')
+const outsider = employee('U99','t_alpha',['employee'])
+const auditor = employee('U99','t_alpha',['auditor'])
+const tenantAdmin = employee('U99','t_alpha',['tenant_admin'])
 const worker = issueTestToken({ kind: 'worker', tenant_id: 't_alpha', worker_id: 'hr' }, secret)
 let db, server, base
 let sequence = 0, failMember
@@ -29,6 +32,7 @@ before(async () => {
   db = await database()
   for (const t of tenants) await db.tx(t, c => c.query(`INSERT INTO pcx.person
     (tenant_id,person_id,issuer,subject) VALUES ($1,'owner','idp','1'),($1,'reviewer','idp','2')`, [t]))
+  await db.tx('t_alpha', c => c.query("INSERT INTO pcx.person VALUES ('t_alpha','U99','idp','99')"))
   server = createService(db.pool, secret, adapters)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -37,7 +41,8 @@ before(async () => {
 
 after(async () => {
   if (server?.listening) await new Promise(resolve => server.close(resolve))
-  await db?.close()
+  if (!db) return // Setup failed before any HTTP requests could run.
+  await db.close()
   // Validate all bodies against the frozen schemas using the DevKit's validator.
   execFileSync(process.env.PYTHON_BIN || 'python3', ['-B','-c', `
 import sys,json
@@ -82,6 +87,13 @@ async function register(change = () => {}) {
   const ref = randomUUID()
   await db.tx('t_alpha', c => registerManifest(c, 't_alpha', ref, data))
   return input(ref)
+}
+
+async function forbidden(path, options = {}) {
+  const { value } = await request(path,403,{ caller: outsider,...options })
+  assert.deepEqual(Object.keys(value).sort(),['code','reason','retryable','trace_id'])
+  assert.equal(value.retryable,false)
+  if (path.startsWith('/v1/internal/')) responses.push(['Error',value])
 }
 
 test('health, authentication, closed inputs, required key and registered references', async () => {
@@ -145,6 +157,30 @@ test('concurrent replay, private operations, optimistic publish and independent 
   assert.deepEqual((await grants()).rows.map(r => r.role_code), ['finance','propose','review','sales_lead'])
   assert.equal((await db.tx('t_alpha', c => c.query('SELECT * FROM pcx.org_unit'))).rowCount, 4)
   assert.equal((await db.tx('t_alpha', c => c.query("SELECT * FROM pcx.audit_log WHERE operation='publishDirectory'"), 'audit')).rowCount, 1)
+})
+
+test('PCX-R1 directory roles protect preview, diff, publish and replay', async () => {
+  const body = { ...await register(),source_version: 'v2' }
+  const counts = async () => (await db.tx('t_alpha', c => c.query(`SELECT
+    (SELECT count(*) FROM pcx.directory_import_batch) AS batches,
+    (SELECT count(*) FROM pcx.operation) AS operations`))).rows[0]
+  const before = await counts()
+  await forbidden(imports,{ body })
+  assert.deepEqual(await counts(),before)
+  const op = await request(imports,202,{ caller: tenantAdmin,body,key: 'p1' })
+  await forbidden(imports,{ body,key: 'p1' })
+  const path = imports + '/' + op.value.resource_ref
+  const { value,tag } = await request(path,200,{ caller: tenantAdmin })
+  const publish = { etag: tag,body: { diff_digest: value.diff_digest,review_ref: 'review' } }
+  for (const caller of [outsider,worker]) {
+    await forbidden(path,{ caller })
+    await forbidden(path + '/publish',{ caller,...publish })
+  }
+  await request(path,404,{ caller: employee('owner','t_beta',['employee']) })
+  await request(path + '/publish',202,{ caller: employee('reviewer','t_alpha',['tenant_admin']),...publish })
+  const trace = '/v1/internal/audit-traces/' + op.value.trace_id
+  await request(trace,200,{ caller: outsider })
+  await forbidden(trace,{ caller: reviewer })
 })
 
 test('worker suspension immediately blocks employees and stale events never regress', async () => {
@@ -793,7 +829,7 @@ describe('S4 quote approvals', () => {
     assert.equal(audit.value.receipts[0].notification_count,2)
     assert.equal(audit.value.operations.length,3)
     assert.deepEqual(audit.value.events.map(e => e.outcome),['DISPATCHING','VERIFIED','notification_failed','notified'])
-    assert.doesNotMatch(audit.text,/customer|actor_ref|evidence_ref|worker:hr/)
+    assert.doesNotMatch(audit.text,/customer|actor_ref|object_ref|"own"|evidence_ref|worker:hr/)
     await request(trace,404,{ caller: beta })
     await request(trace,404,{ caller: otherWorker })
     assert.equal(adapters.ledger.count(),1)
@@ -886,14 +922,60 @@ describe('S4 quote approvals', () => {
     await post('subscription',{ subscription_batch_id: 'b' },409)
     await post('estimated',{ trace_id: 'other' })
     await post('reported',{ business_no: 'other' })
-    const { value } = await request(url + '?trace_id=t&business_no=Q-017',200,{ caller })
+    const { value } = await request(url + '?trace_id=t&business_no=Q-017',200,{ caller: auditor })
     assert.equal(value.items.length,6)
     assert.equal(value.retry_count,1)
     assert.equal(value.retry_rmb_fen,10)
     assert.deepEqual(value.totals_by_category,{ reported: { count: 2,rmb_fen: 20 },estimated: { count: 1,rmb_fen: 10 },
       unpriced: { count: 1,rmb_fen: null },subscription: { count: 1,rmb_fen: 10 },actual_paid: { count: 1,rmb_fen: 10 } })
-    assert.deepEqual((await request(url,200,{ caller: beta })).value.items,[])
-    await request(url,201,{ caller: beta,body: { ...base,category: 'subscription',subscription_batch_id: 'b' } })
+    const betaFinance = employee('owner','t_beta',['finance'])
+    assert.deepEqual((await request(url,200,{ caller: betaFinance })).value.items,[])
+    await request(url,201,{ caller: betaFinance,body: { ...base,category: 'subscription',subscription_batch_id: 'b' } })
     assert.equal((await request(url,200,{ caller: worker })).value.items.length,8)
+  })
+
+  test('PCX-R1 receipts and traces enforce tenant visibility and live room membership', async () => {
+    const registered = await request(path(16) + '/registrations',202,await approved(16))
+    const trace = '/v1/internal/audit-traces/' + registered.value.trace_id
+    const member = employee('qx',tenant,['employee'])
+    const url = path(17) + '/receipt'
+    const frozen = await request(path(17) + '/freeze',202,await draft(17))
+    const freezeTrace = '/v1/internal/audit-traces/' + frozen.value.trace_id
+    const [oa] = await query("SELECT trace_id FROM pcx.operation WHERE resource_ref='a16'")
+    const oaTrace = '/v1/internal/audit-traces/' + oa.trace_id
+    for (const resource of [url,trace,freezeTrace,oaTrace]) {
+      await forbidden(resource)
+      await request(resource,404,{ caller: beta })
+      for (const caller of [worker,member,auditor,tenantAdmin]) await request(resource,200,{ caller })
+    }
+    await request(path(99) + '/receipt',404,{ caller: outsider })
+    await request('/v1/internal/audit-traces/missing',404,{ caller: outsider })
+    const notification = await request('/v1/internal/cases/Q-017/versions/16/notifications',202,
+      { caller: worker,body: {} })
+    await request('/v1/internal/audit-traces/' + notification.value.trace_id,200,{ caller: member })
+    await query("UPDATE pcx.room_member SET consent='revoked' WHERE room_id='quote'")
+    for (const id of ['qa','qs','qf']) await request(url,200,{ caller: employee(id,tenant,['employee']) })
+    await forbidden(url,{ caller: member })
+    await forbidden(trace,{ caller: member })
+    await request(trace,200,{ caller }) // room owner
+    await query("UPDATE pcx.room_member SET consent='accepted' WHERE room_id='quote'")
+  })
+
+  test('PCX-R1 cost ledger distinguishes readers and writers before validation', async () => {
+    const url = '/v1/internal/cost-ledger'
+    const body = { trace_id: 'c',category: 'reported',currency: 'CNY',amount_fen: 1,rmb_fen: 1,is_retry: false }
+    await forbidden(url)
+    await forbidden(url,{ body })
+    await forbidden(url,{ body: {} })
+    await forbidden(url + '?bad=1')
+    await forbidden(url,{ caller: auditor,body })
+    await forbidden(url,{ caller }) // directory_admin
+    await request(url,200,{ caller: auditor })
+    for (const caller of [worker,employee('U99',tenant,['finance']),tenantAdmin]) {
+      await request(url,200,{ caller })
+      await request(url,201,{ caller,body })
+      await request(url,422,{ caller,body: {} })
+      await request(url + '?bad=1',422,{ caller })
+    }
   })
 })

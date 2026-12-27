@@ -28,3 +28,7 @@ export function authenticate(header, secret) {
   if (!employee && !(kind === 'worker' && field(worker_id))) fail(401, 'invalid_token')
   return { ...claims, actor: kind + ':' + (employee ? person_id : worker_id) }
 }
+
+export function hasRole(auth, ...roles) {
+  return auth.kind === 'employee' && roles.some(role => auth.roles.includes(role))
+}
