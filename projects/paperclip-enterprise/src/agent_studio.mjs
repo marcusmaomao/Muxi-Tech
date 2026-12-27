@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { hasRole } from './auth.mjs'
 import { digest, fail, field } from './common.mjs'
 import { idempotent } from './idempotency.mjs'
-import { channels, object, policy, redact, rejectSecrets, safeConfig } from './unified_connectors.mjs'
+import { denied, previewBoundary, scopedPolicies } from './data_boundary.mjs'
+import { channels, mcpTool, object, policy, rejectSecrets, safeConfig } from './unified_connectors.mjs'
 
 export const studioRoutes = [
   ['GET',/^\/v1\/internal\/agents$/,'listAgents'],
@@ -82,9 +83,10 @@ async function saveAgent(c, ctx, current) {
 async function saveConnector(c, ctx, current) {
   const { tenant_id,body,person_id } = ctx
   const { display_name,mode,config_safe,redaction_policy } = { mode:'mock',config_safe:{},...current,...body }
-  if (!['live','mock'].includes(mode)) fail(400,'invalid_mode')
+  const type = current?.connector_type ?? body.connector_type
+  if (!['live','mock'].includes(mode) || (type === 'mcp' && mode !== 'mock')) fail(400,'invalid_mode')
   const values = [tenant_id,current?.connector_id ?? randomUUID(),required(display_name),mode,
-    safeConfig(config_safe),policy(redaction_policy),mode === 'mock' ? 'mock_ready' : 'disconnected']
+    safeConfig(config_safe,type),policy(redaction_policy),mode === 'mock' ? 'mock_ready' : 'disconnected']
   if (!current && !channels.has(body.connector_type)) fail(400,'invalid_connector_type')
   const result = current ? await c.query(`UPDATE pcx.channel_connector SET display_name=$3,mode=$4,
     config_safe=$5,redaction_policy=$6,health_status=$7,last_checked_at=NULL,updated_at=now()
@@ -119,10 +121,25 @@ async function mutate(c, ctx, current) {
   }
   const { payload } = ctx.body
   if (!Array.isArray(payload)) object(payload)
-  const sanitized = redact(payload,current.redaction_policy)
-  const receipt = await adapter.dispatch(current,sanitized.payload_sent,ctx.key)
-  return { ...identity,simulated:mode === 'mock',redacted_fields:sanitized.redacted_fields,
-    payload_sent:receipt.accepted ? sanitized.payload_sent : null,receipt }
+  const refs = [connector_id,current.connector_key,connector_type]
+  const scopes = refs.map(ref => ['connector',ref])
+  let tool
+  if (connector_type === 'mcp') {
+    if (Array.isArray(payload)) fail(400,'invalid_mcp_payload')
+    tool = mcpTool(current,payload,ctx.body)
+    scopes.push(...refs.map(ref => ['mcp',ref]),['mcp',tool])
+  }
+  const policies = await scopedPolicies(c,tenant_id,scopes)
+  // Unconfigured channels keep mandatory redaction. Blocking policies also enforce the MCP ceiling.
+  policies.push({ redaction_fields:policy(current.redaction_policy).strip_fields,
+    max_outbound_level:tool ? current.config_safe.max_data_level : 'L4_SECRET_ISOLATED',
+    block_on_violation:!!tool && policies.some(p => p.block_on_violation) })
+  const preview = previewBoundary({ payload },policies)
+  if (preview.blocked) return denied(c,ctx,connector_id,'DATA_BOUNDARY_BLOCKED',preview)
+  const receipt = await adapter.dispatch(current,preview.redacted_payload,ctx.key,tool)
+  return { ...identity,simulated:mode === 'mock',redacted_fields:preview.redacted_fields,
+    detected_level:preview.detected_level,exceeds_limit:preview.exceeds_limit,decision:preview.decision,
+    payload_sent:receipt.accepted ? preview.redacted_payload : null,receipt }
 }
 
 export async function studioRequest(c, ctx) {
@@ -146,9 +163,20 @@ export async function studioRequest(c, ctx) {
     if (!current) fail(404,isAgent ? 'agent_not_found' : 'connector_not_found')
   }
   if (!can_manage) fail(403,'management_required')
-  rejectSecrets(body)
+  if (route === 'dispatchConnector') {
+    const { payload,...options } = body
+    rejectSecrets(options)
+    rejectSecrets(payload,{ redactText:true })
+  } else rejectSecrets(body)
+  if (ctx.key) rejectSecrets(ctx.key)
   const run = async () => {
-    const result = await mutate(c,ctx,current)
+    let result
+    try { result = await mutate(c,ctx,current) }
+    catch (error) {
+      if (error.code === 'MCP_TOOL_FORBIDDEN') return denied(c,ctx,resource,error.code)
+      throw error
+    }
+    if (result.status === 403) return result
     const outcome = result.status ?? result.health_status ?? (result.receipt.accepted ? 'accepted' : 'disconnected')
     await c.query(`INSERT INTO pcx.audit_log(tenant_id,event_id,actor_ref,operation,object_ref,outcome,evidence_ref)
       VALUES ($1,$2,$3,$4,$5,$6,$7)`,[tenant_id,randomUUID(),ctx.actor,route,result.agent_id ?? result.connector_id,

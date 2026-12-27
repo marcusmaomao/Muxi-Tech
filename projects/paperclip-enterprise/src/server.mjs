@@ -1,3 +1,4 @@
+import { governanceRequest, governanceRoutes } from './governance.mjs'
 import { studioRequest, studioRoutes } from './agent_studio.mjs'
 import { prdRequest, prdRoutes } from './prd_targets.mjs'
 import { serveStatic, workbench } from './workbench.mjs'
@@ -46,6 +47,9 @@ internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/messages$/,'listMessages')
 internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/questions$/,'askQuestion')
 internal('POST',/^\/v1\/internal\/questions\/([^/]+)\/answer$/,'answerQuestion',[{ employee: [] }])
 internal('GET',/^\/v1\/internal\/inbox\/needs-you$/,'needsYou',[{ employee: [] }])
+
+for (const [method,pattern,operationId] of governanceRoutes)
+  routes.push({ method,pattern,op:{ operationId,security:readers,parameters:[],internal:true,governance:true } })
 
 for (const [method,pattern,operationId] of studioRoutes)
   routes.push({ method,pattern,op:{ operationId,security:readers,parameters:[],internal:true,studio:true } })
@@ -203,6 +207,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (op.governance) return governanceRequest(client,ctx,new URL(req.url,'http://localhost').searchParams)
     if (op.studio) return studioRequest(client,{ ...ctx,resource:id ?? '' })
     if (op.prd) return prdRequest(op.prd,client,{ ...ctx,item },new URL(req.url,'http://localhost').searchParams)
     if (ctx.route === 'getMappings' || ctx.route === 'putMapping') return userMappings(client,ctx)

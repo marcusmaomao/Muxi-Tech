@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -377,6 +377,48 @@ test('R7 forced RLS, tenant-scoped agent hierarchy and read-only job and audit r
     for (const role of ['job','audit']) {
       assert.ok((await db.tx('t_alpha',c => c.query(read),role)).rowCount)
       for (const sql of ['UPDATE pcx.' + table + ' SET updated_at=now()','INSERT INTO pcx.' + table + ' DEFAULT VALUES'])
+        await assert.rejects(db.tx('t_alpha',c => c.query(sql),role),{ code:'42501' })
+    }
+  }
+})
+
+test('R8 replay, forced RLS, tenant room references, MCP and least privilege', async () => {
+  const version = '012_r8_data_boundary_and_hitl'
+  const initial = await db.admin.query('DELETE FROM public.pcx_schema_migrations WHERE version=$1 RETURNING sha256',[version])
+  assert.equal(initial.rowCount,1)
+  await migrate(db.admin)
+  assert.deepEqual((await db.admin.query('SELECT sha256 FROM public.pcx_schema_migrations WHERE version=$1',[version])).rows,
+    initial.rows)
+  const tables = ['data_boundary_policy','human_checkpoint']
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[tables])).rowCount,2)
+  const app = (sql,params) => db.tx('t_alpha',c => c.query(sql,params),'app')
+  await app(`INSERT INTO pcx.channel_connector(tenant_id,connector_id,connector_key,connector_type,display_name,created_by)
+    VALUES ('t_alpha','r8','docs','mcp','Docs','demo')`)
+  await assert.rejects(app("UPDATE pcx.channel_connector SET connector_type='other' WHERE connector_id='r8'"),{ code:'23514' })
+  await app(`INSERT INTO pcx.data_boundary_policy
+    (tenant_id,policy_id,scope_type,scope_ref,max_inbound_level,max_outbound_level)
+    VALUES ('t_alpha','p','mcp','r8','L2_INTERNAL','L1_PUBLIC')`)
+  await app(`INSERT INTO pcx.human_checkpoint
+    (tenant_id,checkpoint_id,risk_tier,action_type,reason_summary,requested_by,status)
+    VALUES ('t_alpha','c','G1_LIGHT_CONFIRM','export','review','demo','pending')`)
+  await db.tx('t_beta',c => c.query("INSERT INTO pcx.person VALUES ('t_beta','r8','local','r8')"))
+  await db.tx('t_beta',c => c.query("INSERT INTO pcx.room VALUES ('t_beta','r8','r8','r8')"),'app')
+  await assert.rejects(app("UPDATE pcx.human_checkpoint SET room_id='r8'"),{ code:'23503' })
+  for (const table of tables) {
+    const read = 'SELECT tenant_id FROM pcx.' + table
+    const update = 'UPDATE pcx.' + table + ' SET updated_at=now()'
+    assert.equal((await app(update)).rowCount,1)
+    await assert.rejects(app('DELETE FROM pcx.' + table),{ code:'42501' })
+    await assert.rejects(app('UPDATE pcx.' + table + " SET tenant_id='t_beta'"),{ code:'42501' })
+    for (const role of ['app','job','audit']) {
+      assert.equal((await db.tx('t_beta',c => c.query(read),role)).rowCount,0)
+      await db.tx('t_alpha',async c => {
+        assert.deepEqual((await c.query(read)).rows,[{ tenant_id:'t_alpha' }])
+        await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+        assert.equal((await c.query(read)).rowCount,0)
+      },role)
+      if (role !== 'app') for (const sql of [update,'DELETE FROM pcx.' + table,'INSERT INTO pcx.' + table + ' DEFAULT VALUES'])
         await assert.rejects(db.tx('t_alpha',c => c.query(sql),role),{ code:'42501' })
     }
   }

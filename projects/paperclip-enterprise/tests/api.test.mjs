@@ -710,6 +710,31 @@ describe('private quote rooms', () => {
       assert.doesNotMatch(error.text,/demo-tok|demo-sec/)
     })
 
+    test('R8 room policy is checked before Feishu delivery or ingestion', async () => {
+      const { value } = await ready('Q-boundary','internal')
+      const room_id = value.room_ref, path = '/v1/internal/rooms/' + room_id + '/feishu-bridge'
+      const scope = { ...boundary,scope_type:'room',scope_ref:room_id,max_inbound_level:'L1_PUBLIC' }
+      await govern(scope)
+      const before = adapters.feishu.getOutbox().length
+      const body = { message_kind:'discussion',text:'交付，底价 763',payload:{ phone:'remove' } }
+      await request(path + '/outbound',422,{ caller:applicant,body:{ message_kind:'成本 763',text:'公开' } })
+      const blocked = await request(path + '/outbound',403,{ caller:applicant,body })
+      assert.equal(blocked.value.code,'DATA_BOUNDARY_BLOCKED')
+      assert.doesNotMatch(JSON.stringify(blocked.value.recipient_preview),/763|remove/)
+      assert.equal(adapters.feishu.getOutbox().length,before)
+      await request(timeline(room_id),400,{ caller:applicant,body:{ body:'公开',token:'example' } })
+      await request(timeline(room_id),403,{ caller:applicant,body:{ body:'内部评审',meta:{ cost_fen:50 } } })
+      const event = { room_id,external_event_id:'r8-in',sender_open_id:'lead',text:'内部评审' }
+      await request('/v1/internal/feishu/events',403,{ caller:worker,body:event })
+      assert.deepEqual((await read(timeline(room_id))).value.messages,[])
+      await govern({ ...scope,block_on_violation:false })
+      const posted = await request(timeline(room_id),201,{ caller:applicant,body:{ body:'内部评审',meta:{ phone:'omit' } } })
+      assert.deepEqual(posted.value.meta,{})
+      assert.equal(posted.value.body,'[已脱敏:L2]')
+      await request(path + '/outbound',201,{ caller:applicant,body })
+      assert.doesNotMatch(JSON.stringify(adapters.feishu.getOutbox().at(-1).payload),/763|remove/)
+    })
+
     test('R3 failed creation preserves the room, retry syncs and drift blocks delivery', async () => {
       adapters.feishu.failNextCreateChat('offline')
       const { value } = await ready('Q-bridge','internal')
@@ -900,7 +925,7 @@ describe('private quote rooms', () => {
       await db.tx('t_beta', c => c.query("INSERT INTO pcx.person VALUES ('t_beta','lead','local','lead')"))
       const otherLead = employee('lead','t_beta')
       assert.deepEqual((await read(inbox,otherLead)).value, {
-        person_id: 'lead', open_questions: [], pending_seat_consents: []
+        person_id: 'lead', open_questions: [], pending_seat_consents: [], checkpoints: [], items: [], total: 0
       })
       const answer = '/v1/internal/questions/' + q.question_id + '/answer'
       const reply = { answer_text: '同意' }
@@ -1569,7 +1594,7 @@ test('R7 channel registry, secret rejection, mandatory stripping and single disp
     await request(path,201,{ caller,body:create(type) })
   const list = (await request(path,200,{ caller:memberR7 })).value
   assert.equal(list.connectors.length,3)
-  assert.equal(list.supported_types.length,7)
+  assert.equal(list.supported_types.length,8)
   const { connector_id } = list.connectors.find(c => c.connector_type === 'dingtalk')
   const url = path + '/' + connector_id
   const patch = { method:'PATCH',caller,body:{ display_name:'Sales',redaction_policy:{ strip_fields:[] } } }
@@ -1608,4 +1633,144 @@ test('R7 channel registry, secret rejection, mandatory stripping and single disp
   const live = (await request(url + '/dispatch',200,{ caller,body:{ payload } })).value
   assert.equal(live.receipt.accepted,false)
   assert.equal(live.payload_sent,null)
+})
+
+const boundaries = '/v1/internal/data-boundaries', checkpoints = '/v1/internal/checkpoints'
+const boundary = { scope_type:'skill',scope_ref:'quote-export',max_inbound_level:'L3_CONFIDENTIAL',
+  max_outbound_level:'L1_PUBLIC',redaction_fields:['phone'],block_on_violation:true }
+const govern = (body,status = 200,caller = managerR7) => request(boundaries,status,{ caller,body,method:'PUT' })
+
+test('R8 governed upsert, tenant filters and preview versus audited enforcement', async () => {
+  await govern(boundary,403,memberR7)
+  await govern({ ...boundary,max_inbound_level:'L0' },400)
+  await govern({ ...boundary,max_outbound_level:undefined },400)
+  await govern({ ...boundary,block_on_violation:'false' },400)
+  const { value:first } = await govern(boundary)
+  const { value:updated } = await govern({ ...boundary,max_outbound_level:'L2_INTERNAL' })
+  assert.equal(updated.policy_id,first.policy_id)
+  assert.equal(updated.updated_by,'reviewer')
+  const filtered = boundaries + '?scope_type=skill&scope_ref=quote-export'
+  assert.deepEqual((await request(filtered,200,{ caller:memberR7 })).value.policies,[updated])
+  assert.deepEqual((await request(filtered,200,{ caller:beta })).value.policies,[])
+  assert.equal((await auditR7(first.policy_id)).length,2)
+  const url = boundaries + '/preview'
+  const body = { scope_type:'skill',scope_ref:'quote-export',text:'报价单，成本 831；凭据样例',
+    payload:{ rows:[{ phone:'omit',floor_price:831,visible:1 }] } }
+  await request(url,404,{ caller:beta,body })
+  const preview = (await request(url,200,{ caller:memberR7,body })).value
+  assert.equal(preview.detected_level,'L4_SECRET_ISOLATED')
+  assert.deepEqual(preview.redacted_payload,{ rows:[{ visible:1 }] })
+  assert.equal(preview.recipient_preview.text,preview.redacted_text)
+  assert.equal(preview.decision,'block')
+  assert.ok(preview.blocked && !preview.allowed)
+  for (const opts of [{ enforce:true },{ mode:'enforce' }]) {
+    const denied = await request(url,403,{ caller:memberR7,body:{ ...body,...opts,block_on_violation:false } })
+    assert.equal(denied.value.code,'DATA_BOUNDARY_BLOCKED')
+    assert.deepEqual(denied.value.recipient_preview,preview.recipient_preview)
+    assert.doesNotMatch(JSON.stringify(denied.value.recipient_preview),/凭据样例|831|omit/)
+    const trace = await request('/v1/internal/audit-traces/' + denied.value.trace_id,200,{ caller:memberR7 })
+    assert.equal(trace.value.events[0].outcome,'DATA_BOUNDARY_BLOCKED')
+  }
+  const direct = await request(url,200,{ caller:memberR7,body:{ text:'底价 112',max_outbound_level:'L1_PUBLIC',
+    block_on_violation:false,enforce:true } })
+  assert.equal(direct.value.decision,'redact_only')
+  assert.equal(direct.value.allowed,true)
+  await request(url,400,{ caller:memberR7,body:{ payload:{ api_key:'example' } } })
+})
+
+test('R8 G0/G1/G2 sanitized evidence, live inbox, tenant checks and independent human decisions', async () => {
+  const caller = managerR7, inbox = '/v1/internal/inbox/needs-you'
+  const body = { risk_tier:'G0_AUTO',action_type:'export',reason_summary:'核对收件人',
+    evidence_payload:{ title:'报价单',nested:[{ cost_fen:563,details:'底价 563',comment:'凭据示例文本' }] },
+    irreversible_impact:'客户收到副本',rollback_hint:'撤销分享' }
+  const create = async changes => (await request(checkpoints,201,{ caller,body:{ ...body,...changes } })).value
+  const decide = (row,status,caller,decision = 'approve') => request(checkpoints + '/' + row.checkpoint_id + '/decide',
+    status,{ caller,body:{ decision,decision_note:'checked' } })
+  await request(checkpoints,404,{ caller:beta,body:{ ...body,room_id:'r8-demo' } })
+  await request(checkpoints,400,{ caller,body:{ ...body,evidence_payload:{ items:[{ audit_private:'example' }] } } })
+  const auto = await create({ requested_by:'other',requested_by_type:'agent' })
+  assert.equal(auto.status,'auto_passed')
+  assert.equal(auto.requested_by,'reviewer')
+  assert.equal(auto.requested_by_type,'human')
+  assert.ok(auto.decided_at && auto.evidence_payload.recipient_preview)
+  assert.doesNotMatch(JSON.stringify(auto.evidence_payload),/563|示例文本/)
+  assert.equal((await auditR7(auto.checkpoint_id))[0].operation,'createCheckpoint')
+  await decide(auto,409,caller)
+  const light = await create({ risk_tier:'G1_LIGHT_CONFIRM' })
+  assert.equal(light.status,'pending')
+  await decide(light,403,auditor)
+  const rejected = (await decide(light,200,caller,'reject')).value
+  assert.equal(rejected.status,'rejected')
+  assert.equal(rejected.decision_note,'checked')
+  const room_id = 'r8-demo'
+  await db.tx('t_alpha',c => c.query("INSERT INTO pcx.room VALUES ('t_alpha','r8-demo','reviewer','r8-demo')"),'app')
+  await request(checkpoints,404,{ caller:beta,body:{ ...body,room_id } })
+  await request(checkpoints,404,{ caller,body:{ ...body,room_id:'missing' } })
+  const strict = await create({ risk_tier:'G2_STRICT_SOD',room_id })
+  await decide(strict,404,beta)
+  assert.equal((await decide(strict,403,caller)).value.code,'SELF_APPROVAL_FORBIDDEN')
+  assert.equal((await decide(strict,403,worker)).value.code,'AGENT_APPROVAL_FORBIDDEN')
+  await decide(strict,403,memberR7)
+  const listed = (await request(checkpoints + '?status=pending&risk_tier=G2_STRICT_SOD&room_id=' + room_id,200,{ caller })).value
+  assert.deepEqual(listed.checkpoints,[strict])
+  const summary = (await request(inbox,200,{ caller:memberR7 })).value.checkpoints
+  assert.ok(summary.some(row => row.checkpoint_id === strict.checkpoint_id))
+  assert.ok(summary.every(row => !row.evidence_payload && !row.reason_summary))
+  assert.doesNotMatch((await request(checkpoints + '?room_id=' + room_id,200,{ caller:memberR7 })).text,/报价单|核对收件人/)
+  const pending = (await request(inbox,200,{ caller:tenantAdmin })).value
+  assert.ok(pending.items.some(item => item.checkpoint_id === strict.checkpoint_id))
+  assert.equal(pending.total,pending.checkpoints.length + pending.open_questions.length + pending.pending_seat_consents.length)
+  assert.deepEqual((await request(inbox,200,{ caller:beta })).value.checkpoints,[])
+  const approved = (await decide(strict,200,tenantAdmin)).value
+  assert.equal(approved.status,'approved')
+  assert.ok(approved.decided_at && approved.decided_by === 'U99')
+  await decide(strict,409,tenantAdmin)
+  assert.ok(!(await request(inbox,200,{ caller })).value.checkpoints.some(row => row.checkpoint_id === strict.checkpoint_id))
+  const saved = await db.admin.query('SELECT evidence_payload FROM pcx.human_checkpoint WHERE checkpoint_id=$1',[strict.checkpoint_id])
+  assert.doesNotMatch(JSON.stringify(saved.rows),/563|示例文本|example/)
+  const audit = await auditR7(strict.checkpoint_id)
+  assert.doesNotMatch(JSON.stringify(audit),/底价|cost_fen|example/)
+  assert.equal(audit.filter(event => event.operation === 'decideCheckpoint').length,4)
+})
+
+test('R8 MCP exact tools, simulated health, secret refusal and enforced outbound policies', async () => {
+  const path = '/v1/internal/connectors', caller = managerR7
+  const config_safe = { allowed_tools:['docs.search','crm.read_quote'],transport_mode:'http_mock' }
+  const body = { connector_type:'mcp',connector_key:'kb',display_name:'知识库',config_safe }
+  for (const bad of [{ command:'exec' },{ allowed_tools:['*'] },{ transport_mode:'stdio' },{ max_data_level:'none' }])
+    await request(path,400,{ caller,body:{ ...body,config_safe:bad } })
+  await request(path,400,{ caller,body:{ ...body,mode:'live' } })
+  const { value:c } = await request(path,201,{ caller,body })
+  assert.equal(c.config_safe.max_data_level,'L2_INTERNAL')
+  const url = path + '/' + c.connector_id
+  assert.ok((await request(url + '/test',200,{ caller,body:{} })).value.simulated)
+  const send = (payload,status = 200,actor = caller) => request(url + '/dispatch',status,{ caller:actor,body:{ payload } })
+  const payload = { tool:'docs.search',arguments:{ query:'报价',cost_fen:734,text:'进价 734',phone:'omit' } }
+  await send(payload,404,beta)
+  await send(payload,403,memberR7)
+  assert.equal((await send({ ...payload,tool:'docs.write' },403)).value.code,'MCP_TOOL_FORBIDDEN')
+  for (const key of ['authorization','api_key','private_key','cookie','token','password','audit_private']) {
+    const bad = { [key]:'example' }
+    const result = await request(path,400,{ caller,body:{ ...body,config_safe:{ ...config_safe,...bad } } })
+    assert.doesNotMatch(result.text,/example/)
+    await send({ ...payload,arguments:[bad] },400)
+  }
+  const sent = (await send(payload)).value
+  assert.equal(sent.receipt.accepted,true)
+  assert.equal(sent.exceeds_limit,true)
+  await govern({ ...boundary,scope_type:'mcp',scope_ref:c.connector_key,max_outbound_level:'L4_SECRET_ISOLATED' })
+  await send(payload,403)
+  await request(url,200,{ caller,method:'PATCH',body:{ config_safe:{ ...config_safe,max_data_level:'L3_CONFIDENTIAL' } } })
+  assert.equal((await send(payload)).value.exceeds_limit,false)
+  assert.deepEqual(sent.payload_sent.arguments,{ query:'报价',text:'[已脱敏:L3]',phone:'omit' })
+  await govern({ ...boundary,scope_type:'mcp',scope_ref:c.connector_key })
+  const blocked = await send(payload,403)
+  assert.equal(blocked.value.code,'DATA_BOUNDARY_BLOCKED')
+  assert.doesNotMatch(JSON.stringify(blocked.value.recipient_preview),/734|omit/)
+  await govern({ ...boundary,scope_type:'mcp',scope_ref:c.connector_key,block_on_violation:false })
+  assert.deepEqual((await send(payload)).value.payload_sent.arguments,{ query:'报价',text:'[已脱敏:L3]' })
+  await govern({ ...boundary,scope_type:'connector',scope_ref:c.connector_id })
+  await send(payload,403)
+  const { rows } = await db.admin.query('SELECT response_body FROM pcx.idempotency_record WHERE resource_key=$1',[c.connector_id])
+  for (const row of rows) assert.doesNotMatch(JSON.stringify(row.response_body.payload_sent),/734|example/)
 })

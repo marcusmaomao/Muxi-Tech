@@ -20,8 +20,8 @@ export async function idempotent(client, ctx, execute) {
   const request = await checkIdempotency(client, ctx)
   if (request.cached) return request.cached
   const result = await execute()
-  // A quota refusal commits its audit event without reserving the dispatch key.
-  if (result.status === 402) return result
+  // A policy or quota refusal commits its audit event without reserving the dispatch key.
+  if (result.status === 402 || result.status === 403) return result
   return saveResponse(client, request, result)
 }
 

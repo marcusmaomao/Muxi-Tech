@@ -41,6 +41,8 @@
     <button id="nav-quote">04　报价审批</button>
     <button id="nav-register">05　受控登记</button>
     <button id="nav-audit">06　审计留痕</button>
+    <button id="nav-data-boundaries">07　数据边界</button>
+    <button id="nav-checkpoints">08　人工确认点</button>
   </nav>
   <article>
     <div role="status" id="status" data-seq="0">正在建立演示会话…</div>
@@ -100,6 +102,9 @@
           <label>接入渠道<select id="connector-type"></select></label>
           <label>名称<input id="connector-name" placeholder="销售协作群"></label>
           <label>模式<select id="connector-mode"><option value="mock">模拟</option><option value="live">实时（尚未接通）</option></select></label>
+          <label class="mcp-only prompt" hidden>允许工具白名单<input id="mcp-tools" placeholder="docs.search, crm.read_quote"></label>
+          <label class="mcp-only" hidden>最高数据密级<select id="mcp-level"></select></label>
+          <label class="mcp-only" hidden>模拟传输<select id="mcp-transport"><option>stdio_disabled</option><option>http_mock</option></select></label>
           <label>应用 ID<input id="connector-app"></label>
           <label>企业 ID<input id="connector-corp"></label>
           <label>端点地址<input id="connector-endpoint" type="url" placeholder="仅地址，不含凭据或参数"></label>
@@ -109,6 +114,60 @@
       </details>
       <div id="connector-grid"></div>
       <pre id="dispatch-preview"></pre>
+    </section>
+    <section id="data-boundaries" hidden>
+      <div class="row"><h1>数据边界</h1><div id="level-key"></div></div>
+      <div class="boundary-layout">
+        <div>
+          <div class="studio-editor">
+            <div class="row"><strong>跨通道策略</strong><small id="boundary-access"></small></div>
+            <fieldset class="fields" id="boundary-editor">
+              <label>作用域<select id="boundary-scope"><option value="connector">连接器</option><option value="room">房间</option><option value="agent">Agent</option><option value="skill">技能</option><option value="mcp">MCP</option></select></label>
+              <label>对象标识<input id="boundary-ref" placeholder="ID 或连接器标识"></label>
+              <label>入站上限<select id="boundary-in"></select></label>
+              <label>出站上限<select id="boundary-out"></select></label>
+              <label class="prompt">额外脱敏字段<input id="boundary-fields" placeholder="用逗号分隔"></label>
+              <label><input type="checkbox" id="boundary-block" checked>越级阻断</label>
+              <button id="boundary-save" class="primary" disabled>保存策略</button>
+            </fieldset>
+          </div>
+          <div id="boundary-list" aria-label="已保存策略"></div>
+          <div class="studio-editor preview-box">
+            <div class="row"><strong>出站脱敏预览器</strong><small>按上方设置试算，不发送</small></div>
+            <label>测试文本<textarea id="boundary-text" rows="2">对外报价单 1,280 元；内部评审；成本 980 元；底价 1,080 元；模拟凭据示例</textarea></label>
+            <div class="row"><button id="boundary-preview" class="primary">预览脱敏结果</button><small>请勿输入真实凭据</small></div>
+            <div id="boundary-result" aria-live="polite"></div>
+          </div>
+          <div id="boundary-mcp"></div>
+        </div>
+        <div>
+          <div class="row"><strong>人工确认点</strong><button id="boundary-all">查看全部</button></div>
+          <div id="boundary-checkpoints"></div>
+        </div>
+      </div>
+    </section>
+    <section id="checkpoints" hidden>
+      <div class="row"><h1>人工确认点</h1><span id="checkpoint-summary"></span></div>
+      <details class="studio-editor" open>
+        <summary>创建确认点</summary>
+        <fieldset id="checkpoint-editor" class="fields" disabled>
+          <label>风险等级<select id="checkpoint-tier"></select></label>
+          <label>待执行操作<input id="checkpoint-action" placeholder="发送报价单"></label>
+          <label class="prompt">暂停或放行原因<input id="checkpoint-reason" placeholder="说明触发条件和待核对事项"></label>
+          <label class="prompt">证据（JSON 对象）<textarea id="checkpoint-evidence" rows="2" placeholder="仅填写非密钥数据">{}</textarea></label>
+          <label>不可逆影响<input id="checkpoint-impact"></label>
+          <label>回滚提示<input id="checkpoint-rollback"></label>
+          <label class="prompt">关联房间（可选）<select id="checkpoint-room"></select></label>
+          <button id="checkpoint-create" class="primary">创建确认点</button>
+        </fieldset>
+      </details>
+      <div class="row">
+        <label>状态<select id="checkpoint-status"></select></label>
+        <label>风险等级<select id="checkpoint-risk"></select></label>
+        <label class="grow">房间<select id="checkpoint-room-filter"></select></label>
+        <button id="checkpoint-filter">筛选</button>
+      </div>
+      <div id="checkpoint-list"></div>
     </section>
     <section id="directory">
       <h1>目录管理</h1>

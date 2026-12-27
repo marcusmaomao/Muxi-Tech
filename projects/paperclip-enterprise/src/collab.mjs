@@ -1,3 +1,5 @@
+import { auditBoundary, denied, inboundPolicies, previewBoundary, scopedPolicies } from './data_boundary.mjs'
+import { rejectSecrets } from './unified_connectors.mjs'
 import { randomUUID } from 'node:crypto'
 import { fail } from './common.mjs'
 import { roomRoster } from './rooms.mjs'
@@ -56,9 +58,19 @@ export async function postMessage(client, ctx) {
   if (thread_root_id !== undefined && (!text(thread_root_id) || !(await client.query(
     'SELECT 1 FROM pcx.room_message WHERE tenant_id=$1 AND room_id=$2 AND message_id=$3',
     [ctx.tenant_id,ctx.resource,thread_root_id])).rowCount)) fail(422, 'invalid_thread_root_id')
+  rejectSecrets(ctx.body,{ redactText:true })
+  rejectSecrets({ mentions,client_msg_id })
+  const scopes = [['room',ctx.resource]]
+  if (ctx.kind === 'worker') scopes.push(['agent',ctx.worker_id])
+  const policies = await scopedPolicies(client,ctx.tenant_id,scopes)
+  const preview = previewBoundary({ text:body,payload:meta },inboundPolicies(policies))
+  if (preview.blocked) return denied(client,ctx,ctx.resource,'DATA_BOUNDARY_BLOCKED',preview)
+  const sanitize = policies.length > 0 || preview.detected_level === 'L4_SECRET_ISOLATED'
+  const message = sanitize ? { ...ctx.body,body:preview.redacted_text,meta:preview.redacted_payload } : ctx.body
+  if (sanitize) await auditBoundary(client,ctx,ctx.resource,preview.decision,{ detected_level:preview.detected_level })
   const refs = new Set(mentions)
-  for (const match of body.matchAll(/@([A-Za-z0-9_.-]+)/g)) refs.add(match[1])
-  return insertMessage(client,ctx.tenant_id,ctx.resource,sender(ctx),{ ...ctx.body, mentions: [...refs] })
+  for (const match of message.body.matchAll(/@([A-Za-z0-9_.-]+)/g)) refs.add(match[1])
+  return insertMessage(client,ctx.tenant_id,ctx.resource,sender(ctx),{ ...message, mentions: [...refs] })
 }
 
 export async function listMessages(client, ctx, params) {
@@ -119,7 +131,10 @@ export async function needsYou(client, { tenant_id, person_id }) {
     WHERE s.tenant_id=$1 AND s.owner_id=$2 AND s.selected AND s.decision='pending' AND p.state='inviting'
       AND (s.expires_at IS NULL OR s.expires_at>clock_timestamp()) ORDER BY p.created_at,s.seat_id`,
   [tenant_id,person_id])
-  return { status: 200, body: { person_id, open_questions, pending_seat_consents } }
+  const { rows:checkpoints } = await client.query(`SELECT checkpoint_id,risk_tier,status,created_at FROM pcx.human_checkpoint
+    WHERE tenant_id=$1 AND status='pending' ORDER BY created_at,checkpoint_id`,[tenant_id])
+  const items = [...open_questions,...pending_seat_consents,...checkpoints]
+  return { status:200,body:{ person_id,open_questions,pending_seat_consents,checkpoints,items,total:items.length } }
 }
 
 export async function whiteboard(client,ctx) {
