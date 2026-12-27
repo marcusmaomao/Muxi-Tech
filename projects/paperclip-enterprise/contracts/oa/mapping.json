@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "mode": "template_only",
+  "live_calls": false,
+  "scope": "internal_register_only",
+  "action": "register_quote",
+  "send_external": false,
+  "example": {
+    "business_no": "Q-017",
+    "version_no": 3,
+    "price_fen": 12600000,
+    "cost_fen": 10710000,
+    "customer_id": "<CUSTOMER_ID>",
+    "packet_hash": "<APPROVED_PACKET_SHA256_HEX_64>"
+  },
+  "policy": {
+    "margin_threshold_bps": 1800,
+    "strict_below": true,
+    "below_required_roles": [
+      "sales_lead",
+      "finance"
+    ],
+    "distinct_humans": true,
+    "no_self_approval": true,
+    "other_route": "sales_lead_plus_finance_if_named",
+    "on_change": "new_revision_new_approval",
+    "approval_window_seconds_demo": 1800
+  },
+  "approval": {
+    "base": "https://open.feishu.cn/open-apis/approval/v4",
+    "definition": "GET /approvals/:approval_code",
+    "enable_events": "POST /approvals/:approval_code/subscribe",
+    "event_type": "approval_instance",
+    "create": "POST /instances",
+    "get": "GET /instances/:instance_id",
+    "cancel": "POST /instances/cancel",
+    "required_node": "<DUAL_SIGN_NODE_ID>",
+    "cancel_query": {
+      "user_id_type": "user_id"
+    },
+    "cancel_body": {
+      "approval_code": "<TENANT_APPROVAL_CODE>",
+      "instance_code": "<INSTANCE_CODE>",
+      "user_id": "<INITIATOR_USER_ID>"
+    },
+    "create_body": {
+      "approval_code": "<TENANT_APPROVAL_CODE>",
+      "user_id": "<INITIATOR_USER_ID>",
+      "form": "[{\"id\":\"<FORM_BUSINESS_NO>\",\"type\":\"input\",\"value\":\"Q-017\"},{\"id\":\"<FORM_VERSION_NO>\",\"type\":\"input\",\"value\":\"3\"},{\"id\":\"<FORM_PRICE_FEN>\",\"type\":\"input\",\"value\":\"12600000\"},{\"id\":\"<FORM_COST_FEN>\",\"type\":\"input\",\"value\":\"10710000\"},{\"id\":\"<FORM_CUSTOMER_ID>\",\"type\":\"input\",\"value\":\"<CUSTOMER_ID>\"},{\"id\":\"<FORM_PACKET_HASH>\",\"type\":\"input\",\"value\":\"<APPROVED_PACKET_SHA256_HEX_64>\"}]",
+      "uuid": "<STABLE_UUID_FOR_THIS_REVISION>"
+    },
+    "event_key_v1": [
+      "event.tenant_key",
+      "event.app_id",
+      "uuid"
+    ],
+    "response_fields": [
+      "data.instance_code",
+      "data.instance_link"
+    ]
+  },
+  "ledger": {
+    "base": "https://open.feishu.cn/open-apis/bitable/v1/apps/:app_token/tables/:table_id",
+    "create": "POST /records?client_token=:uuid_v4",
+    "get": "GET /records/:record_id",
+    "search": "POST /records/search",
+    "required_field_types": {
+      "business_no": "text",
+      "version_no": "number",
+      "price_fen": "number",
+      "cost_fen": "number",
+      "customer_id": "text",
+      "packet_hash": "text"
+    },
+    "create_body": {
+      "fields": {
+        "business_no": "Q-017",
+        "version_no": 3,
+        "price_fen": 12600000,
+        "cost_fen": 10710000,
+        "customer_id": "<CUSTOMER_ID>",
+        "packet_hash": "<APPROVED_PACKET_SHA256_HEX_64>"
+      }
+    },
+    "search_body": {
+      "field_names": [
+        "business_no",
+        "version_no",
+        "price_fen",
+        "cost_fen",
+        "customer_id",
+        "packet_hash"
+      ],
+      "filter": {
+        "conjunction": "and",
+        "conditions": [
+          {
+            "field_name": "business_no",
+            "operator": "is",
+            "value": [
+              "Q-017"
+            ]
+          }
+        ]
+      }
+    },
+    "required_count": 1,
+    "local_match": [
+      "business_no",
+      "version_no"
+    ],
+    "local_verified_fields": [
+      "business_no",
+      "version_no",
+      "price_fen",
+      "cost_fen",
+      "customer_id",
+      "packet_hash"
+    ],
+    "response_fields": [
+      "data.record.record_id",
+      "data.record.fields"
+    ],
+    "client_token_scope": "new UUIDv4 once per internal register command, persist before sending",
+    "isolation": "one approved table per tenant and action",
+    "replay_if_unknown": false
+  },
+  "dedup_key": [
+    "tenant_id",
+    "business_no",
+    "version_no",
+    "action"
+  ],
+  "required_proof": [
+    "approval_instance_code",
+    "packet_hash",
+    "reviewer_ids",
+    "record_id",
+    "get_equal",
+    "search_exact_one",
+    "checked_at"
+  ],
+  "sdk_ref": "e3861dc9810f9c7d766a1ec7d749caf8264c8fd1"
+}

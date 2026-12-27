@@ -12,3 +12,16 @@ paths = [
   '''(^|/)docs/''',
   '''(^|/)e2e/''',
 ]
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Immutable Paperclip DevKit contract test idempotencyKey placeholders, not real secrets"
+condition = "AND"
+paths = [
+  '''(^|/)projects/paperclip-enterprise/contracts/paperclip/requests\.json$''',
+]
+regexes = [
+  '''q017-v3-(discussion|cycle-test)''',
+]

@@ -1,0 +1,82 @@
+name: Paperclip Enterprise
+on:
+  push:
+    paths:
+      - 'projects/paperclip-enterprise/**'
+      - '.github/workflows/paperclip-enterprise.yml'
+  pull_request:
+    paths:
+      - 'projects/paperclip-enterprise/**'
+      - '.github/workflows/paperclip-enterprise.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  slice-one:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/paperclip-enterprise
+        shell: bash
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
+      PYTHON_BIN: python3
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: projects/paperclip-enterprise/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare baseline tools
+        run: |
+          mkdir -p test-logs
+          python3 -m pip install 'jsonschema>=4,<5'
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+      - name: Install dependencies
+        run: |
+          set -o pipefail
+          npm ci 2>&1 | tee test-logs/ci.log
+      - name: Frozen baseline
+        run: |
+          set -o pipefail
+          node --test tests/offline.test.mjs 2>&1 | tee test-logs/offline.log
+          npm run baseline:check 2>&1 | tee test-logs/baseline.log
+      - name: Database and RLS
+        run: |
+          set -o pipefail
+          npm run test:db 2>&1 | tee test-logs/db.log
+      - name: HTTP contracts
+        run: |
+          set -o pipefail
+          npm run test:api 2>&1 | tee test-logs/api.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paperclip-enterprise-logs
+          path: projects/paperclip-enterprise/test-logs

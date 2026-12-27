@@ -1,0 +1,5 @@
+﻿tenant_id,source,external_id,issuer,subject,display_name,primary_unit_id,status
+t1,hr,U01,idp-demo,sub01,王明,SA,active
+t1,hr,U02,idp-demo,sub02,王明,TE,active
+t1,hr,U03,idp-demo,sub03,李华,FI,active
+t1,hr,U04,idp-demo,sub04,赵宁,SA,disabled

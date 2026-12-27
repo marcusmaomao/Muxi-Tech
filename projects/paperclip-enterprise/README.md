@@ -1,0 +1,85 @@
+# Paperclip 企业协作中控台 · PCX-S1
+
+Slice 1 implements the five directory and operation endpoints numbered 1–4 and 18 in the frozen [OpenAPI contract](contracts/openapi.json). Run commands from this directory with Node.js 22 or 24.
+
+## Database and simulation boundary
+
+PostgreSQL 16 is real. The HTTP service checks that its login is `pcx_runtime` with `NOSUPERUSER NOBYPASSRLS NOINHERIT`. A transaction selects a tenant role and sets `app.tenant_id` locally. The 15 DevKit tables enforce role-based RLS. All five new tables additionally require the matching tenant setting. Never give end users runtime credentials. The service is trusted to choose the role from the verified token.
+
+Paperclip, OA and the external ledger are fault-injectable mock adapters in [src/adapters.mjs](src/adapters.mjs). Pass a callback that throws to `mockAdapters` to simulate a failure. These routes make no external calls. Signed test tokens simulate employee login and worker authentication, including the worker mTLS boundary. This slice provides no production authentication, live HR sync or external approvals.
+
+## Local setup
+
+Use an isolated PostgreSQL 16 cluster. Set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` for the migration owner. Use an existing database. The migration account must be able to create and grant roles. For the verification commands use a disposable cluster with a PostgreSQL administrator, no pre-existing test roles and permission to create databases. Roles are cluster-wide. Run verification before provisioning your development login.
+
+```sh
+npm ci
+export PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=postgres PGUSER=postgres
+# Supply PGPASSWORD through the environment.
+export PYTHON_BIN=python3
+"$PYTHON_BIN" -m pip install 'jsonschema>=4,<5'
+node --test tests/offline.test.mjs
+npm run baseline:check
+npm run test:db
+npm run test:api
+```
+
+The baseline requires `psql` on PATH and Python 3.10+ with jsonschema 4.x. It hashes the frozen files, runs the DevKit checks and executes the two frozen SQL files in a temporary database. Each Node suite creates and drops a separate database and its own test roles. The API tests use the Python validator against every OpenAPI response.
+
+```sh
+export PCX_TENANT=t_alpha PORT=3000
+export PCX_RUNTIME_PASSWORD="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+export PCX_AUTH_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+npm run db:migrate
+unset PCX_ADMIN_DATABASE_URL PGUSER PGPASSWORD
+npm start
+```
+
+Keep the generated credentials for subsequent use. Check `GET /healthz` on the configured port. Environment options follow.
+
+| Variable | Use |
+| --- | --- |
+| `PCX_ADMIN_DATABASE_URL` | Optional PostgreSQL URI overriding admin PG settings for migration and verification. |
+| `PCX_APP_DATABASE_URL` | Optional separate PostgreSQL URI for the `pcx_runtime` login. Otherwise the server uses the PG host, port and database with `PCX_RUNTIME_PASSWORD`. Set runtime connection values separately if the admin URI points elsewhere. |
+| `PCX_RUNTIME_PASSWORD` | Provision the login during migration. Existing passwords are preserved. |
+| `PCX_TENANT` | Optional tenant to provision. Use lowercase letters, digits and underscores, beginning with a letter, up to 32 characters. |
+| `PCX_COMPANY_REF`, `PCX_DISPLAY_NAME` | Default to the tenant ID. |
+| `PCX_AUTH_SECRET` | Shared HMAC secret. Omission generates a random process-local key suitable for in-process tests only. |
+| `PORT`, `PYTHON_BIN` | Default to 3000 and `python3`. |
+
+Migration 001 owns its transaction. The runner serializes migrations, checks recorded hashes and adopts an unrecorded existing schema only after checking all 15 core tables and forced RLS. Migration 002 and its record commit together. An existing tenant needs provisioning to receive the new grants.
+
+## Try an import
+
+For local testing, use a second shell with the same runtime and signing environment. Seed two active employees and register the frozen sample for `t_alpha`. This example uses the simple unquoted sample CSVs only.
+
+```sh
+"$PYTHON_BIN" -B -c 'import sys,json; sys.path.insert(0,"contracts/directory"); from check_directory import load,Path; print(json.dumps(load(Path("contracts/directory"))))' |
+node --input-type=module -e '
+import { readFileSync } from "node:fs"
+import { runtimePool, withTenantTx } from "./src/db/pool.mjs"
+import { registerManifest } from "./src/db/register.mjs"
+import { issueTestToken } from "./src/auth.mjs"
+const pool = runtimePool(), tenantId = "t_alpha"
+const data = JSON.parse(readFileSync(0))
+for (const row of Object.values(data).flat()) row.tenant_id = tenantId
+try {
+  await withTenantTx(pool, { tenantId, roleKind: "dir" }, async c => {
+    for (const id of ["initiator","reviewer"]) {
+      await c.query("INSERT INTO pcx.person(tenant_id,person_id,issuer,subject) VALUES ($1,$2,$3,$2) ON CONFLICT DO NOTHING", [tenantId,id,"local"])
+    }
+    await registerManifest(c, tenantId, "sample-1", data)
+  })
+  for (const person_id of ["initiator","reviewer"])
+    console.log(person_id, issueTestToken({ kind:"employee", tenant_id:tenantId, person_id, roles:["directory_admin"] }))
+} finally { await pool.end() }'
+```
+
+Use `Authorization: Bearer <token>` and a unique `Idempotency-Key` per write. The initiator posts `{"source":"hr","source_version":"1","mode":"full","manifest_ref":"sample-1"}` to `/v1/directory/imports`. The returned `resource_ref` is the batch ID. Read `/v1/directory/imports/{batchId}` and send its strong ETag unchanged in `If-Match` when posting `{"diff_digest":"<returned digest>","review_ref":"review-1"}` to its `/publish` path. The signed publisher makes the review decision. A reference alone cannot authorize it. Operations at `read_path` are private to the originating actor by default.
+
+## Slice conventions
+
+- Manifest content uses the exact three DevKit CSV names without extensions and arrays of string-valued rows. The registry stores a SHA256 of recursively key-sorted JSON. Runtime roles cannot update or delete registered files. Only opaque references are accepted. Mark missing pages with `complete: false`.
+- Both modes upsert supplied records. Omitted records never imply departure. Provide referenced units and persons within the batch. Source versions must increase in numeric-aware string order. Preview uses the current UTC date and inclusive CSV end dates. Equal or reversed dates block publication. Only current eligible assignments project. A changed baseline or date requires a new preview.
+- Each `blocking_errors` item is a JSON string with `entity`, CSV `row`, `code` and `reason`. The API caps each list at 100 entries. The database retains the full issues. Roles outside `employee`, `propose` and `review` require independent review on a new or changed grant. The reviewer must be a different active employee with `directory_approver`, `directory_admin`, `approver` or `admin`.
+- `SuspendInput` accepts only `source`, `external_id` (person ID), `effective_at` and `event_id`. The last two map to occurrence time and source version. Numeric IDs and simple versions such as `event-10` also carry a monotonic counter. Opaque IDs use timestamp ordering. An ignored event returns a successful operation with `suspension/ignored/` in its reference. Imports preserve suspension. Reactivation is outside the frozen input schema.
