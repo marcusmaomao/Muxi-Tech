@@ -22,17 +22,22 @@
 <button id="attention" hidden></button>
 <main>
   <nav aria-label="业务流程">
+    <small>控制面</small>
     <button id="nav-collab">房间协作</button>
-    <small>项目与房间</small>
-    <input type="search" id="room-search" data-testid="room-search" aria-label="搜索房间" placeholder="搜索项目或房间">
-    <div id="room-list"></div>
-    <h2>需要你处理 <span id="inbox-count">0</span></h2>
-    <div id="needs-you" aria-label="Needs You"></div>
+    <button id="nav-agents">Agents 管理</button>
+    <button id="nav-connectors">统一连接器</button>
+    <div id="room-navigation">
+      <small>项目与房间</small>
+      <input type="search" id="room-search" data-testid="room-search" aria-label="搜索房间" placeholder="搜索项目或房间">
+      <div id="room-list"></div>
+      <h2>需要你处理 <span id="inbox-count">0</span></h2>
+      <div id="needs-you" aria-label="Needs You"></div>
+    </div>
     <small>协作流程</small>
     <button id="nav-directory">01　组织目录</button>
     <button id="nav-room">02　建房规划</button>
     <button id="nav-tasks">03　工作单派工</button>
-    <small>报价流程</small>
+    <small>报价与治理</small>
     <button id="nav-quote">04　报价审批</button>
     <button id="nav-register">05　受控登记</button>
     <button id="nav-audit">06　审计留痕</button>
@@ -61,6 +66,49 @@
         <small id="mode-hint"></small>
         <div class="row"><textarea rows="2" id="compose" class="grow" aria-label="消息内容"></textarea><button id="send" class="primary">发送</button></div>
       </fieldset>
+    </section>
+    <section id="agents" hidden>
+      <div class="row"><h1>Agents 管理</h1><span id="agent-summary"></span></div>
+      <details class="studio-editor" open>
+        <summary>新建 Agent</summary>
+        <fieldset id="agent-editor" class="fields" disabled>
+          <label>Agent 标识<input id="agent-key" placeholder="sales-lead"></label>
+          <label>名称<input id="agent-name" placeholder="销售主管"></label>
+          <label>岗位<input id="agent-role" placeholder="销售负责人"></label>
+          <label>汇报对象<select id="agent-parent"></select></label>
+          <label>执行适配器<select id="agent-adapter"><option>mock_cli</option><option>codex</option><option>claude_code</option><option>openclaw</option><option>paperclip_http</option></select></label>
+          <label>月预算（整数分）<input id="agent-budget" type="number" min="0" step="1" value="0"></label>
+          <label class="prompt">系统指令<textarea rows="2" id="agent-prompt"></textarea></label>
+          <label>读取范围<input id="agent-read" placeholder="本部门"></label>
+          <label>写入范围<input id="agent-write" placeholder="指定项目"></label>
+          <label>工具授权<input id="agent-tools" placeholder="多个工具用逗号分隔"></label>
+          <button class="primary" id="agent-create">新建 Agent</button>
+        </fieldset>
+      </details>
+      <div class="org-layout">
+        <div><h2>Agent 列表</h2><div id="agent-list"></div></div>
+        <div><h2>汇报关系</h2><div id="agent-tree"></div></div>
+      </div>
+    </section>
+    <section id="connectors" hidden>
+      <div class="row"><h1>统一连接器</h1><span id="connector-summary"></span></div>
+      <details class="studio-editor" id="connector-wizard" open>
+        <summary>新建连接器</summary>
+        <p>凭据仅由环境变量/保险库托管，表单与后端严格拒绝任何密钥字段入库或回显</p>
+        <fieldset id="connector-editor" class="fields" disabled>
+          <label>连接器标识<input id="connector-key" placeholder="sales-group"></label>
+          <label>接入渠道<select id="connector-type"></select></label>
+          <label>名称<input id="connector-name" placeholder="销售协作群"></label>
+          <label>模式<select id="connector-mode"><option value="mock">模拟</option><option value="live">实时（尚未接通）</option></select></label>
+          <label>应用 ID<input id="connector-app"></label>
+          <label>企业 ID<input id="connector-corp"></label>
+          <label>端点地址<input id="connector-endpoint" type="url" placeholder="仅地址，不含凭据或参数"></label>
+          <label>群范围策略<select id="connector-scope"><option value="internal">内部群</option><option value="external_customer">客户群</option></select></label>
+          <button class="primary" id="connector-create">新建连接器</button>
+        </fieldset>
+      </details>
+      <div id="connector-grid"></div>
+      <pre id="dispatch-preview"></pre>
     </section>
     <section id="directory">
       <h1>目录管理</h1>
@@ -188,7 +236,7 @@
     <section id="room-info">
       <div id="roster">
         <h2>房间成员身份</h2><div id="humans"></div>
-        <h2>助手授权与责任人</h2><div id="agents"></div>
+        <h2>助手授权与责任人</h2><div id="room-agents"></div>
       </div>
       <h2>业务审批边界</h2>
       <p>只有房主可显式派工。助手不能签批，申请人不能自批。讨论、白板和飞书消息均不计票。</p>

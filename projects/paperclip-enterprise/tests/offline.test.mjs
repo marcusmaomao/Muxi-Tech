@@ -1,3 +1,5 @@
+import { checkReporting } from '../src/agent_studio.mjs'
+import { channels, policy, redact, rejectSecrets, safeConfig } from '../src/unified_connectors.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { sample, invalid } from './sample.mjs'
@@ -172,4 +174,54 @@ test('Feishu redacts both scopes by default and identifies bot senders', async (
   assert.equal(senderType({ sender_type:'app' },{}),'agent')
   assert.equal(senderType({ open_id:'bot' },{ botOpenId:'bot' }),'agent')
   assert.equal(senderType({ id:'person' },{}),'human')
+})
+
+test('R7 rejects credential names throughout arrays and objects without revealing values', () => {
+  for (const name of ['Secret','app_secret','API_KEY','apiKey','token','access_token','refresh_token','password',
+    'passwd','private-key','webhook_secret','credential','Authorization','cookie','clientSecret']) {
+    assert.throws(() => rejectSecrets({ payload:[{ nested:{ [name]:'not-a-real-val' } }] }),
+      { status:400,code:'secret_field_forbidden',message:'secret field forbidden' })
+  }
+  assert.throws(() => safeConfig({ endpoint_url:'https://example.invalid/?x=1' }),{ status:400 })
+  rejectSecrets({ connector_key:'demo',config_safe:{ app_id:'demo',group_scope_policy:'internal' } })
+})
+
+test('R7 mandatory redaction survives policy replacement and leaves the input intact', () => {
+  const payload = { cost_fen:1,list:[{ internal_cost:2,margin_rate:3,oa_instance:'x',extra:4,ok:true }] }
+  const fields = ['cost_fen','internal_cost','margin_rate','oa_instance']
+  assert.deepEqual(policy({ strip_fields:[] }).strip_fields,fields)
+  assert.deepEqual(redact(payload,{ strip_fields:['extra'] }),{
+    payload_sent:{ list:[{ ok:true }] },redacted_fields:[...fields,'extra'].sort()
+  })
+  assert.equal(payload.list[0].internal_cost,2)
+})
+
+test('R7 reporting checks reject self and indirect cycles and missing parents', () => {
+  const rows = ['lead','sub','third'].map((agent_id,i,ids) => ({ agent_id,reports_to_agent_id:ids[i-1] ?? null }))
+  checkReporting(rows,'third','lead')
+  for (const parent of ['lead','third']) assert.throws(() => checkReporting(rows,'lead',parent),{ status:400 })
+  assert.throws(() => checkReporting(rows,'lead','other'),{ status:404 })
+})
+
+test('R7 channel adapters simulate deterministically and fail closed for live delivery', async () => {
+  assert.deepEqual([...channels.keys()],['dingtalk','feishu','wecom','paperclip','oa','ledger','cli_bridge'])
+  for (const [type,adapter] of channels) {
+    const c = { connector_id:'demo',connector_type:type,mode:'mock',config_safe:{ group_id:'sales' } }
+    assert.deepEqual(await adapter.testHealth(c),{ health_status:'mock_ready',simulated:true })
+    const send = () => adapter.dispatch(c,{ text:'hello' },'once')
+    const result = await send()
+    assert.equal(result.channel,type)
+    if (type === 'dingtalk') {
+      assert.equal(result.group_id,'sales')
+      assert.equal(result.group_scope_policy,'internal')
+      const message = adapter.envelope(c,{ text:'hello',group_id:'different' })
+      assert.equal(message.openConversationId,'sales')
+      assert.deepEqual(message.msgParam,{ content:'hello' })
+    }
+    assert.equal(result.accepted,true)
+    assert.deepEqual(await send(),result)
+    c.mode = 'live'
+    assert.equal((await adapter.testHealth(c)).health_status,'disconnected')
+    assert.equal((await send()).accepted,false)
+  }
 })
