@@ -76,7 +76,8 @@ async function perform(label, work) {
       ({ SELF_APPROVAL_FORBIDDEN:'申请人不能自批，请另一位审批人处理',AGENT_APPROVAL_FORBIDDEN:'请切换到真人审批人',
         CHECKPOINT_REQUIRED:'未分发，已创建人工确认点。请前往人工确认点核对。',OA_APPROVAL_REQUIRED:'关联 OA 审批尚未通过，确认点仍待处理',
         DATA_BOUNDARY_BLOCKED:'出站内容超过策略上限，已阻断',secret_field_forbidden:'请移除凭据与密钥字段',
-        MCP_TOOL_FORBIDDEN:'请先将该工具加入白名单' })[error.code]
+        MCP_TOOL_FORBIDDEN:'请先将该工具加入白名单',skill_code_conflict:'技能代码已存在，请更换代码。',
+        invalid_skill_allowlist:'请核对工具名称和连接器类型，多个值用逗号分隔。' })[error.code]
     message = [lastStatus || '请求失败',error.message,hint].filter(Boolean).join(' · ')
     $('status').dataset.error = 'true'
     if (!error.code) console.error(error)
@@ -542,7 +543,7 @@ async function pollRoom() {
       room && !$('collab').hidden && background(roomPath() + '/messages'),
       room && !$('whiteboard-panel').hidden && background(roomPath() + '/whiteboard'),
       room && !$('execution-panel').hidden && background(executionPath('execution-runs')),
-      !$('view-workflows').hidden && previousRun?.status === 'waiting_checkpoint' &&
+      !$('view-workflows').hidden && workflowPaused(previousRun) &&
         background(workflowRunPath(previousRun.run_id))
     ])
     if (identity !== bearer || room !== selectedRoom || form.inert || version !== seq) return
@@ -975,7 +976,7 @@ function renderAgents({ agents,org_tree,summary,can_manage }) {
     card.append(element('strong',a.display_name),badge(a.adapter_type,'agent'),
       badge(agentStates[a.status],a.status === 'active' ? 'ready' : 'warning'),
       element('p',a.agent_key + ' · ' + a.role_title + '　汇报给 ' + (names.get(a.reports_to_agent_id) ?? '无（顶层）')),
-      element('div','月预算 ' + budgetLabel(a.monthly_budget_fen)))
+      element('div','月预算 ' + budgetLabel(a.monthly_budget_fen) + '　已用 ' + budgetLabel(a.spent_month_fen)))
     if (a.last_heartbeat_at) card.append(element('small','上次模拟心跳 ' + new Date(a.last_heartbeat_at).toLocaleString()))
     const controls = element('div','')
     controls.className = 'row'
@@ -1138,7 +1139,7 @@ function choices(key, labels, placeholder) {
 }
 for (const [code,label] of Object.entries(levelNames)) $('level-key').append(badge(code.slice(0,2) + ' ' + label,code.slice(0,2)))
 const levelChoices = Object.fromEntries(Object.entries(levelNames).map(([k,v]) => [k,k.slice(0,2) + ' · ' + v]))
-for (const key of ['boundary-in','boundary-out','mcp-level']) {
+for (const key of ['boundary-in','boundary-out','mcp-level','skill-level']) {
   choices(key,levelChoices)
   $(key).options[1].defaultSelected = true
 }
@@ -1149,6 +1150,8 @@ choices('checkpoint-risk',tierChoices,'全部风险')
 $('checkpoint-tier').options[1].defaultSelected = true
 choices('classification-level',levelChoices)
 choices('rule-tier',tierChoices)
+choices('skill-tier',tierChoices)
+$('skill-tier').options[1].defaultSelected = true
 $('classification-level').options[2].defaultSelected = true
 $('rule-tier').options[1].defaultSelected = true
 $('checkpoint-tier').onchange = () => { $('checkpoint-oa').hidden = value('checkpoint-tier') !== 'G2_STRICT_SOD' }
@@ -1384,7 +1387,8 @@ function renderCheckpoints(data,compact = false) {
     const evidence = p.evidence_payload
     const step = p.action_type.startsWith('workflow_node:') && evidence.run_id && evidence.node_id &&
       Object.hasOwn(evidence,'output_preview') && Object.hasOwn(levelChoices,evidence.max_data_level)
-    card.append(element('strong',step ? '流程确认' : p.action_type),badge(tier,tier.slice(0,2)),
+    const budget = p.action_type.startsWith('workflow_budget:') && evidence.node_run_id
+    card.append(element('strong',budget ? '预算超额审批' : step ? '流程确认' : p.action_type),badge(tier,tier.slice(0,2)),
       badge(checkpointStates[p.status],p.status === 'pending' ? 'warning' : 'neutral'))
     const strict = tier === 'G2_STRICT_SOD'
     const oaBlocked = strict && !['approved','not_required'].includes(p.oa_approval_status)
@@ -1393,8 +1397,11 @@ function renderCheckpoints(data,compact = false) {
     card.append(element('p',p.reason_summary + ' · ' + p.requested_by))
     if (step) card.append(element('small','第 ' + evidence.step_order + ' 步 · Skill ' + evidence.skill_key +
       ' · ' + levelChoices[evidence.max_data_level]))
-    card.append(element('div','脱敏证据 · ' + JSON.stringify(step ? evidence.output_preview : evidence.recipient_preview?.payload ?? {})),
-      element('small','不可逆影响 · ' + (p.irreversible_impact || '未说明') + '　回滚 · ' + (p.rollback_hint || '未说明')))
+    if (budget) card.append(element('div','月预算 ' + evidence.monthly_budget_fen + ' 分 · 已用 ' +
+      evidence.spent_month_fen + ' 分 · 本步 ' + evidence.step_cost_fen + ' 分'),
+      badge('超出 ' + evidence.overage_fen + ' 分','blocked'))
+    else card.append(element('div','脱敏证据 · ' + JSON.stringify(step ? evidence.output_preview : evidence.recipient_preview?.payload ?? {})))
+    card.append(element('small','不可逆影响 · ' + (p.irreversible_impact || '未说明') + '　回滚 · ' + (p.rollback_hint || '未说明')))
     if (p.status === 'pending') {
       if (strict && p.requested_by === actor) card.append(element('small','申请人不能自批，请另一位审批人处理。'))
       else if (strict ? data.can_approve : data.can_confirm) {
@@ -1470,9 +1477,12 @@ bind('checkpoint-create',async () => {
 })
 
 let selectedWorkflowId, workflow, workflowRun, canManageWorkflows = false
+let workflowHistory = []
 const workflowRunPath = ref => studioPath('workflow-runs/') + encodeURIComponent(ref)
+const workflowPaused = item => ['waiting_checkpoint','paused_budget'].includes(item?.status)
+const budgetGate = item => item?.status === 'paused_budget' || item?.error_code === 'AGENT_BUDGET_EXCEEDED'
 const runLabels = { running:'运行中',waiting_checkpoint:'等待人工确认',completed:'已完成',
-  rejected:'已驳回',blocked:'越级阻断',failed:'运行失败' }
+  paused_budget:'等待预算审批',rejected:'已驳回',blocked:'越级阻断',failed:'运行失败' }
 
 function workflowError(code) {
   const messages = {
@@ -1480,6 +1490,8 @@ function workflowError(code) {
     template_connector_conflict:'模板标识已被其他通道使用，请在统一连接器中核对类型和模拟模式。',
     template_workflow_conflict:'已有同名流程绑定了其他助手或通道。已保留原流程，请先核对配置。',
     management_required:'请切换到管理员或目录复核人视角后再试。',
+    SKILL_NOT_REGISTERED:'请先在技能注册表中登记并启用流程所需的技能。',
+    TOOL_NOT_BOUND_TO_SKILL:'请核对技能和连接器的工具白名单及允许的通道类型。',
     workflow_has_no_nodes:'请先为流程配置节点。',
     workflow_not_active:'该流程当前无法运行，请选择已启用的流程。'
   }
@@ -1488,12 +1500,50 @@ function workflowError(code) {
 
 function clearWorkflows() {
   workflow = workflowRun = undefined
+  workflowHistory = []
   canManageWorkflows = false
+  $('skill-registry').hidden = $('skill-editor').disabled = $('workflow-version').hidden = true
+  $('skill-list').replaceChildren()
+  show('skill-count','')
+  resetSkillEditor()
   $('workflow-content').hidden = $('workflow-checkpoint').hidden = $('workflow-run').disabled = true
   $('workflow-progress').value = 0
-  for (const key of ['notice','ready-count','checks','templates','select','run-state','pipeline'])
+  for (const key of ['notice','ready-count','checks','templates','select','version','run-state','pipeline','history'])
     $('workflow-' + key).replaceChildren()
 }
+
+function resetSkillEditor() {
+  $('skill-form').open = false
+  for (const input of $('skill-editor').querySelectorAll('input')) input.value = input.defaultValue
+  $('skill-level').value = 'L2_INTERNAL'
+  $('skill-tier').value = 'G1_LIGHT_CONFIRM'
+}
+
+function renderSkills(skills) {
+  $('skill-registry').hidden = !canManageWorkflows
+  if (!canManageWorkflows) return
+  show('skill-count',skills.length + ' 项 · ' + skills.filter(s => s.status === 'active').length + ' 项已启用')
+  registry('skill-list','Skill 技能注册表',['代码','名称','分类','允许工具','最高密级','默认确认','状态'],
+    skills.map(s => [
+      element('code',s.skill_code),s.name,s.category,s.allowed_tools.join('、') || '无',
+      badge(levelChoices[s.max_data_level],s.max_data_level.slice(0,2)),
+      badge(tierChoices[s.default_checkpoint_level],s.default_checkpoint_level.slice(0,2)),
+      s.status === 'active' ? badge('已启用','ready') : badge('已停用','neutral')
+    ]),'暂无技能。可注册企业 Skill，或初始化行业模板。')
+}
+
+$('skill-form').ontoggle = () => { $('skill-editor').disabled = !canManageWorkflows || !$('skill-form').open }
+bind('skill-create',async () => {
+  const skill_code = value('skill-code'), name = value('skill-name')
+  if (!skill_code || !name) throw Object.assign(new Error('请填写技能代码和名称'),{ code:'missing_skill' })
+  const { data } = await request(studioPath('skills'),{ skill_code,name,category:value('skill-category') || 'general',
+    allowed_tools:splitFields('skill-tools'),allowed_connector_types:splitFields('skill-connectors'),
+    max_data_level:value('skill-level'),default_checkpoint_level:value('skill-tier') })
+  resetSkillEditor()
+  const { data:catalog } = await request(studioPath('skills'),undefined,{ background:true })
+  renderSkills(catalog.skills)
+  return data.name
+})
 
 function renderReadiness(data,template) {
   const { ready_count,total_count,items,simulation_notice } = data
@@ -1539,25 +1589,73 @@ function renderTemplates(templates,workflows) {
     const apply = control('一键初始化','workflow-apply-' + key,() => applyTemplate(t))
     apply.disabled = !canManageWorkflows
     const actions = line(t.nodes.length + ' 个节点')
-    if (applied) actions.append(badge(selected ? '当前流程' : '已初始化','ready'))
+    if (applied) actions.append(badge('v' + applied.version_no,'neutral'),badge(selected ? '当前流程' : '已初始化','ready'))
     actions.append(apply)
     card.append(element('strong',t.display_name),badge(t.industry_tag,'agent'),element('p',t.description),actions)
     $('workflow-templates').append(card)
   }
 }
 
+function renderRunHistory(run) {
+  const list = $('workflow-history')
+  const expanded = new Set([...list.querySelectorAll('details[open]')].map(card => card.dataset.run))
+  if (run) workflowHistory = [run,...workflowHistory.filter(r => r.run_id !== run.run_id)]
+  list.replaceChildren()
+  if (!workflowHistory.length) return
+  list.append(element('h2','运行记录'))
+  for (const item of workflowHistory) {
+    const card = element('details',''), heading = element('summary','节点执行日志')
+    card.className = 'studio-card'
+    card.dataset.run = item.run_id
+    card.open = expanded.has(item.run_id)
+    heading.append(badge('锁定 v' + item.workflow_version_no,'neutral'),badge(runLabels[item.status],
+      workflowPaused(item) ? 'warning' : item.status === 'completed' ? 'ready' : 'neutral'))
+    if (item.node_runs.some(budgetGate)) heading.append(badge('预算超额 G1 拦截','blocked'))
+    heading.append(element('time',new Date(item.started_at).toLocaleString('zh-CN') + ' · ' + item.started_by))
+    card.append(heading)
+    for (const result of item.node_runs) {
+      const node = item.nodes_snapshot_json?.find(n => n.node_id === result.node_id)
+      const log = element('div','')
+      log.className = 'workflow-log'
+      const title = line('第 ' + result.step_order + ' 步 · ' + (node?.title || result.skill_code),
+        element('code',result.execution_mode))
+      if (budgetGate(result)) title.append(badge('预算超额 G1 拦截','blocked'))
+      else title.append(badge(result.status === 'succeeded' ? '已执行' : runLabels[result.status],
+        result.status === 'succeeded' ? 'ready' : 'neutral'))
+      const fields = element('dl','')
+      for (const [label,detail] of [
+        ['Agent',node?.agent_name || result.agent_id],['Skill',result.skill_code],
+        ['连接器 / 工具',[node?.connector_name || result.connector_id,result.tool_name].filter(Boolean).join(' / ')],
+        ['数据边界',result.boundary_action],['耗时',result.duration_ms + ' ms'],['费用',result.cost_fen_delta + ' 分']
+      ]) {
+        const pair = element('div','')
+        pair.append(element('dt',label),element('dd',detail || '—'))
+        fields.append(pair)
+      }
+      const output = result.output_redacted_json
+      log.append(title,fields,element('pre','脱敏输出 · ' + (output ? JSON.stringify(output) : '无查看权限')))
+      card.append(log)
+    }
+    list.append(card)
+  }
+}
+
 function renderPipeline(run) {
   workflowRun = run
-  const waiting = run?.status === 'waiting_checkpoint'
+  const waiting = workflowPaused(run)
   const unavailable = !workflow ? '请先初始化行业模板' : workflow.status === 'archived' ? '已归档，请选择其他流程' :
     workflow.status === 'draft' ? '草稿，请先启用流程' : !workflow.nodes.length ? '请先配置流程节点' : ''
   $('workflow-checkpoint').hidden = !waiting
+  $('workflow-version').hidden = !workflow
+  show('workflow-version',workflow ? 'v' + workflow.version_no : '')
   $('workflow-run').disabled = !!unavailable || !canManageWorkflows || waiting || run?.status === 'running'
-  const revised = run && !run.node_runs.some(result => workflow.nodes.some(n => n.node_id === result.node_id))
-  const summary = unavailable || (revised ? '流程已更新，待执行' : run ? runLabels[run.status] : '待执行')
+  const revised = run && run.workflow_version_no !== workflow.version_no
+  const summary = waiting ? '锁定 v' + run.workflow_version_no + ' · ' + runLabels[run.status] :
+    unavailable || (revised ? '流程已更新，待执行' : run ? runLabels[run.status] : '待执行')
   show('workflow-run-state',summary + (canManageWorkflows ? '' : ' · 只读，需管理员或复核人运行'))
   $('workflow-pipeline').replaceChildren()
-  for (const node of workflow?.nodes || []) {
+  const nodes = waiting && run.nodes_snapshot_json?.length ? run.nodes_snapshot_json : workflow?.nodes
+  for (const node of nodes || []) {
     const result = run?.node_runs.find(r => r.node_id === node.node_id)
     const state = result?.status || 'pending'
     const status = state === 'pending' ? '待执行' : state === 'succeeded' ?
@@ -1575,10 +1673,12 @@ function renderPipeline(run) {
     badges.className = 'row'
     badges.append(badge(levelChoices[level],level.slice(0,2)),badge(tierChoices[tier],tier.slice(0,2)))
     if (result?.boundary_decision === 'redact') badges.append(badge('已脱敏','neutral'))
+    if (budgetGate(result)) badges.append(badge('预算超额 G1 拦截','blocked'))
     card.append(title,element('small',[node.agent_name || '未指定 Bot',node.assigned_role].filter(Boolean).join(' / ')),
       element('code','Skill · ' + node.skill_key),connector,badges,element('div',status))
     $('workflow-pipeline').append(card)
   }
+  renderRunHistory(run)
 }
 
 async function loadWorkflows(preferred = selectedWorkflowId, background = false) {
@@ -1587,7 +1687,11 @@ async function loadWorkflows(preferred = selectedWorkflowId, background = false)
   const [catalog,library,readiness] = await Promise.all(
     ['workflows','workflow-templates','onboarding/readiness'].map(view => get(studioPath(view))))
   const selected = catalog.workflows.find(w => w.workflow_id === preferred) || catalog.workflows[0]
-  const run = selected?.latest_run && await get(workflowRunPath(selected.latest_run.run_id))
+  const [history,registryData] = await Promise.all([
+    selected?.latest_run && get(studioPath('workflow-runs?workflow_id=') + encodeURIComponent(selected.workflow_id)),
+    catalog.can_manage && get(studioPath('skills'))
+  ])
+  workflowHistory = history?.runs || []
   workflow = selected
   selectedWorkflowId = selected?.workflow_id
   canManageWorkflows = catalog.can_manage
@@ -1596,7 +1700,8 @@ async function loadWorkflows(preferred = selectedWorkflowId, background = false)
   $('workflow-select').value = selectedWorkflowId || ''
   renderReadiness(readiness,library.templates[0])
   renderTemplates(library.templates,catalog.workflows)
-  renderPipeline(run)
+  renderPipeline(workflowHistory[0])
+  renderSkills(registryData?.skills)
   $('workflow-content').hidden = false
 }
 
@@ -1611,12 +1716,12 @@ $('workflow-select').onchange = () => perform('切换流程',async () => {
 bind('workflow-run',async () => {
   const { data } = await request(studioPath('workflows/') + encodeURIComponent(selectedWorkflowId) + '/runs',{})
   renderPipeline(data)
-  resetCheckpointFilters(data.status === 'waiting_checkpoint' ? 'pending' : '')
+  resetCheckpointFilters(workflowPaused(data) ? 'pending' : '')
   await refreshGovernance(false)
   return workflow.display_name + ' · ' + runLabels[data.status]
 })
 bind('workflow-checkpoint',async () => {
-  const pending = workflowRun.node_runs.find(r => r.status === 'waiting_checkpoint')
+  const pending = workflowRun.node_runs.find(workflowPaused)
   await openCheckpoints('pending')
   const card = [...$('checkpoint-list').children].find(node => node.dataset.checkpoint === pending?.checkpoint_id)
   if (card) requestAnimationFrame(() => {

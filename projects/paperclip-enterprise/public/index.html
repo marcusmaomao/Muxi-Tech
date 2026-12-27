@@ -135,11 +135,33 @@
         <div class="row workflow-toolbar">
           <h2>SOP 流程</h2>
           <select id="workflow-select" aria-label="已初始化的流程"></select>
+          <span id="workflow-version" class="badge neutral" aria-label="当前流程版本" hidden></span>
           <span id="workflow-run-state" class="grow" aria-live="polite"></span>
           <button id="workflow-checkpoint" hidden>查看人工确认点 →</button>
           <button id="workflow-run" class="primary" disabled>运行流程</button>
         </div>
         <ol id="workflow-pipeline" aria-label="流程节点"></ol>
+        <div id="workflow-history" aria-label="运行记录"></div>
+        <section id="skill-registry" aria-labelledby="skill-heading" hidden>
+          <div class="row">
+            <h2 id="skill-heading">Skill 技能注册表</h2>
+            <span id="skill-count"></span>
+          </div>
+          <details class="studio-editor" id="skill-form">
+            <summary>注册企业 Skill</summary>
+            <fieldset id="skill-editor" class="fields" disabled>
+              <label>技能代码<input id="skill-code" placeholder="skill.order_lookup" required></label>
+              <label>技能名称<input id="skill-name" placeholder="客户订单查询" required></label>
+              <label>分类<input id="skill-category" value="general"></label>
+              <label>允许工具（逗号分隔）<input id="skill-tools" placeholder="order.lookup, order.list"></label>
+              <label>允许连接器类型（逗号分隔）<input id="skill-connectors" placeholder="mcp, feishu"></label>
+              <label>最高数据密级<select id="skill-level"></select></label>
+              <label>默认确认级别<select id="skill-tier"></select></label>
+              <button id="skill-create" class="primary">注册技能</button>
+            </fieldset>
+          </details>
+          <div id="skill-list" class="registry"></div>
+        </section>
       </div>
     </section>
     <section id="data-boundaries" hidden>

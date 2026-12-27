@@ -24,8 +24,8 @@ function required(value) {
   return value.trim()
 }
 
-function agent(row) {
-  return { ...row,monthly_budget_fen:Number(row.monthly_budget_fen) }
+export function agentResponse(row) {
+  return { ...row,monthly_budget_fen:Number(row.monthly_budget_fen),spent_month_fen:Number(row.spent_month_fen) }
 }
 
 export function checkReporting(rows, id, parent) {
@@ -40,7 +40,7 @@ export function checkReporting(rows, id, parent) {
 }
 
 function roster(rows) {
-  const agents = rows.map(agent), org_tree = []
+  const agents = rows.map(agentResponse), org_tree = []
   const nodes = new Map(agents.map(a => [a.agent_id,{ ...a,children:[] }]))
   const summary = { total:agents.length,active:0,paused:0,terminated:0,total_monthly_budget_fen:0 }
   for (const node of nodes.values()) {
@@ -57,7 +57,7 @@ export async function saveAgent(c, ctx, current) {
   const { tenant_id,body,person_id } = ctx
   const id = current?.agent_id ?? randomUUID()
   const data = { reports_to_agent_id:null,system_prompt:'',monthly_budget_fen:0,permission_profile:{},
-    status:'active',...(current && agent(current)),...body }
+    status:'active',...(current && agentResponse(current)),...body }
   const { adapter_type,system_prompt,reports_to_agent_id,permission_profile,status } = data
   const budget = data.monthly_budget_fen
   if (!Number.isSafeInteger(budget) || budget < 0) fail(400,'invalid_budget')
@@ -79,7 +79,7 @@ export async function saveAgent(c, ctx, current) {
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING *`,
     [...values,required(body.agent_key),person_id])
   if (!result.rowCount) fail(409,'agent_key_conflict')
-  return agent(result.rows[0])
+  return agentResponse(result.rows[0])
 }
 
 export async function saveConnector(c, ctx, current) {
@@ -138,9 +138,10 @@ async function mutate(c, ctx, current) {
   const { tenant_id,resource,route } = ctx
   if (route === 'heartbeatAgent') {
     const { rows:[row] } = await c.query(`UPDATE pcx.enterprise_agent SET last_heartbeat_at=now(),updated_at=now()
-      WHERE tenant_id=$1 AND agent_id=$2 RETURNING agent_id,adapter_type,status,last_heartbeat_at AS heartbeat_at`,
+      WHERE tenant_id=$1 AND agent_id=$2 RETURNING agent_id,adapter_type,status,spent_month_fen,last_heartbeat_at AS heartbeat_at`,
     [tenant_id,resource])
-    return { ...row,healthy:row.status === 'active',simulated:true,detail:'simulated_adapter_heartbeat' }
+    return { ...row,spent_month_fen:Number(row.spent_month_fen),healthy:row.status === 'active',
+      simulated:true,detail:'simulated_adapter_heartbeat' }
   }
   if (route.endsWith('Agent')) return saveAgent(c,ctx,current)
   if (route === 'createConnector' || route === 'updateConnector') return saveConnector(c,ctx,current)

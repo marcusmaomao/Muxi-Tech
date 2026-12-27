@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl','013_r9_workflow_and_templates','014_r10_strict_boundary_and_rules'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl','013_r9_workflow_and_templates','014_r10_strict_boundary_and_rules','015_r11_skill_registry_and_workflow_exec'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -540,6 +540,90 @@ test('R10 migration replays, forces tenant RLS and limits job and audit to SELEC
     }
     if (table !== 'outbound_boundary_event')
       await assert.rejects(query('app',insert,['t_alpha','other']),{ code:'23505' })
+    assert.equal((await query('app',update)).rowCount,1)
+    assert.equal((await query('app',remove)).rowCount,1)
+    assert.deepEqual((await db.tx('t_beta',c => c.query(read),'app')).rows,[{ tenant_id:'t_beta' }])
+  }
+})
+
+test('R11 replay pins legacy runs once and keeps retired nodes out of the published version', async () => {
+  const version = '015_r11_skill_registry_and_workflow_exec'
+  const app = sql => db.tx('t_alpha',c => c.query(sql),'app')
+  await app(`INSERT INTO pcx.business_workflow(tenant_id,workflow_id,workflow_key,display_name,created_by)
+      VALUES ('t_alpha','legacy','legacy','Legacy','demo');
+    INSERT INTO pcx.workflow_node(tenant_id,node_id,workflow_id,step_order,node_key,title,skill_key,max_data_level,checkpoint_tier)
+      VALUES ('t_alpha','old','legacy',3,'@history/old/archive','Old','archive','L2_INTERNAL','G0_AUTO'),
+        ('t_alpha','last','legacy',2,'archive','Archive','archive','L2_INTERNAL','G0_AUTO'),
+        ('t_alpha','first','legacy',1,'check','Check','review','L3_CONFIDENTIAL','G1_LIGHT_CONFIRM');
+    INSERT INTO pcx.workflow_run(tenant_id,run_id,workflow_id,status,started_by)
+      VALUES ('t_alpha','legacy','legacy','waiting_checkpoint','demo');
+    INSERT INTO pcx.workflow_node_run(tenant_id,node_run_id,run_id,node_id,step_order,status,boundary_decision,output_preview)
+      VALUES ('t_alpha','legacy','legacy','first',1,'waiting_checkpoint','redact','{"note":"[已脱敏:L3]"}')`)
+  const replay = async () => {
+    const before = await db.admin.query('DELETE FROM public.pcx_schema_migrations WHERE version=$1 RETURNING sha256',[version])
+    assert.equal(before.rowCount,1)
+    await migrate(db.admin)
+    assert.deepEqual((await db.admin.query('SELECT sha256 FROM public.pcx_schema_migrations WHERE version=$1',[version])).rows,before.rows)
+  }
+  const read = async () => (await app(`SELECT v.id,v.version_no,v.nodes_snapshot_json,r.workflow_version_id,
+      r.workflow_version_no,r.nodes_snapshot_json AS pinned,n.skill_code,n.boundary_action,n.input_redacted_json
+    FROM pcx.workflow_version v JOIN pcx.workflow_run r USING (tenant_id,workflow_id)
+    JOIN pcx.workflow_node_run n USING (tenant_id,run_id) WHERE r.run_id='legacy'`)).rows
+  await replay()
+  const rows = await read()
+  assert.equal(rows.length,1)
+  const [saved] = rows
+  assert.equal(saved.version_no,1)
+  assert.equal(saved.workflow_version_no,1)
+  assert.equal(saved.workflow_version_id,saved.id)
+  assert.deepEqual(saved.pinned,saved.nodes_snapshot_json)
+  assert.deepEqual(saved.pinned.map(n => [n.node_id,n.skill_code,n.estimated_cost_fen]),[['first','review',100],['last','archive',100]])
+  assert.equal(saved.skill_code,'review')
+  assert.equal(saved.boundary_action,'redact')
+  assert.deepEqual(saved.input_redacted_json,{ note:'[已脱敏:L3]' })
+  await app(`UPDATE pcx.workflow_node SET title='Updated' WHERE node_id='last';
+    UPDATE pcx.workflow_run SET status='paused_budget' WHERE run_id='legacy';
+    UPDATE pcx.workflow_node_run SET status='paused_budget' WHERE node_run_id='legacy'`)
+  await replay()
+  assert.deepEqual(await read(),rows)
+  for (const update of ['workflow_run SET status=\'waiting_human\'','workflow_node_run SET cost_fen_delta=-1',
+    'workflow_node_run SET duration_ms=-1','workflow_node SET estimated_cost_fen=-1'])
+    await assert.rejects(app('UPDATE pcx.' + update),{ code:'23514' })
+})
+
+test('R11 registry and versions require both tenant boundaries and grant job and audit read-only access', async () => {
+  const inserts = {
+    skill_registry:`(tenant_id,id,skill_code,name) VALUES ($1,$2,'skill.shared','Shared')`,
+    workflow_version:`(tenant_id,id,workflow_id,version_no,published_by) VALUES ($1,$2,'shared',1,'demo')`
+  }
+  const tables = Object.keys(inserts)
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[tables])).rowCount,tables.length)
+  const query = (role,sql,params) => db.tx('t_alpha',c => c.query(sql,params),role)
+  for (const t of tenants) await db.tx(t,async c => {
+    await c.query(`INSERT INTO pcx.business_workflow(tenant_id,workflow_id,workflow_key,display_name,created_by)
+      VALUES ($1,'shared','shared','Shared','demo')`,[t])
+    for (const [table,values] of Object.entries(inserts))
+      await c.query('INSERT INTO pcx.' + table + values,[t,'r11'])
+  },'app')
+  for (const [table,values] of Object.entries(inserts)) {
+    const read = 'SELECT tenant_id FROM pcx.' + table + " WHERE id='r11'"
+    const insert = 'INSERT INTO pcx.' + table + values
+    const update = 'UPDATE pcx.' + table + " SET id=id WHERE id='r11'"
+    const remove = 'DELETE FROM pcx.' + table + " WHERE id='r11'"
+    await assert.rejects(query('dir',read),{ code:'42501' })
+    await assert.rejects(query('app',insert,['t_beta','other']),{ code:'42501' })
+    await assert.rejects(query('app',insert,['t_alpha','other']),{ code:'23505' })
+    for (const role of ['app','job','audit']) {
+      await db.tx('t_alpha',async c => {
+        assert.deepEqual((await c.query(read)).rows,[{ tenant_id:'t_alpha' }])
+        await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+        assert.equal((await c.query(read)).rowCount,0)
+      },role)
+      if (role === 'app') continue
+      await assert.rejects(query(role,insert,['t_alpha','other']),{ code:'42501' })
+      for (const sql of [update,remove]) await assert.rejects(query(role,sql),{ code:'42501' })
+    }
     assert.equal((await query('app',update)).rowCount,1)
     assert.equal((await query('app',remove)).rowCount,1)
     assert.deepEqual((await db.tx('t_beta',c => c.query(read),'app')).rows,[{ tenant_id:'t_beta' }])
