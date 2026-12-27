@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>企业协作工作台 · PCX</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<div id="banner" data-testid="banner">当前外部 Paperclip / OA / 报价登记台账为可故障注入的模拟适配器，非真实生产系统；浏览器仅调用本服务 /v1 接口，不持有任何 OA 凭据。</div>
+<form autocomplete="off">
+<header>
+  <strong><b>PCX</b> 企业协作工作台</strong>
+  <section id="session" aria-label="租户与身份视图">
+    <label>租户<select id="tenant"><option value="t_alpha">甲企业 · t_alpha</option><option value="t_beta">乙企业 · t_beta</option></select></label>
+    <label>视角<select id="role"><option value="employee">普通员工</option><option value="worker">专用执行服务</option></select></label>
+    <span id="actor"></span>
+  </section>
+</header>
+<main>
+  <nav aria-label="业务流程">
+    <small>协作流程</small>
+    <button id="nav-directory">01　目录管理</button>
+    <button id="nav-room">02　房间与席位</button>
+    <button id="nav-tasks">03　工作单派工</button>
+    <small>报价流程</small>
+    <button id="nav-quote">04　报价与审批</button>
+    <button id="nav-register">05　受控登记</button>
+    <button id="nav-audit">06　审计与成本</button>
+  </nav>
+  <article>
+    <div role="status" id="status" data-seq="0">正在建立演示会话…</div>
+    <section id="directory">
+      <h1>目录管理</h1>
+      <p>先加载已登记的 HR 样例，由 U01 预检。新增审批权限须由 U04 独立复核发布。</p>
+      <div class="row"><button id="sample">加载示例目录</button><button id="preview-directory">预览差异</button><button id="publish" class="primary">复核发布 · U04</button></div>
+      <pre id="directory-result"></pre>
+      <h2>停用员工</h2>
+      <p>仅限执行服务。停用会即时撤销访问权限。</p>
+      <div class="row"><label>员工编号<input id="suspend-id" value="U04"></label><button id="suspend">执行停用</button></div>
+    </section>
+    <section id="room" hidden>
+      <h1>房间与席位</h1>
+      <p>项目 P-09 · U04 发起并确认邀请。各席位由本人同意，U01 单独授权两位个人助手，仅开放技术读取权限，额度为零。</p>
+      <label>业务单号<input id="room-business" value="Q-017"></label>
+      <div class="row"><button id="propose">提议房间</button><button id="confirm">确认席位并邀请</button><button id="consent" class="primary">各席位及助手所有者同意</button><button id="read-room">回读房间</button></div>
+      <pre id="members"></pre>
+    </section>
+    <section id="tasks" hidden>
+      <h1>工作单派工</h1>
+      <p>讨论与 @ 提及不会派工。只有房主 U04 显式派工才会创建任务。执行服务按当前领取轮次交接，禁止回转，证据连续四次无效将升级人工处理。</p>
+      <div class="fields"><label>版本<input type="number" id="task-version" value="3"></label><label>交接证据<input id="evidence" value="source:quote-3"></label></div>
+      <div class="row"><button class="primary" id="dispatch">U04 派工给 worker-1</button><button id="read-task">读取任务</button><button id="handoff">交接给另一助手</button></div>
+      <pre id="task-result"></pre>
+    </section>
+    <section id="quote" hidden>
+      <div class="row"><h1>报价与审批</h1><button id="preset">加载 Q-017 V3 示例</button></div>
+      <div class="fields">
+        <label>业务单号<input id="business"></label><label>版本<input type="number" id="version" min="1"></label>
+        <label>报价（元）<input id="price" type="number" step="0.01"></label><label>成本（元）<input id="cost" type="number" step="0.01"></label>
+        <label>申请人<input id="applicant" value="U01"></label><label>销售负责人<input id="sales-id" value="U02"></label>
+        <label>财务负责人<input id="finance-id" value="U03"></label><label>有效期至<input type="datetime-local" id="until"></label>
+        <label class="wide">房间 ID<input id="room-id"></label>
+      </div>
+      <div class="row"><button id="preview" class="primary">保存草稿并预览</button><button id="freeze">冻结版本</button></div>
+      <div id="margin"></div>
+      <div class="row"><label>申请幂等键<input id="apply-idem" placeholder="留空自动生成"></label><label><input id="apply-tamper" type="checkbox">篡改摘要</label><button id="apply" class="primary">提交审批</button><button id="cancel">撤回</button></div>
+      <h2>模拟 OA 回调</h2>
+      <div class="row"><button id="sales">销售负责人签批</button><button id="finance">财务负责人签批</button></div>
+      <div class="row"><button id="agent">演练：Agent 代签拒止</button><button id="self">演练：申请人自批拒止</button><button id="return">有条件通过退回</button></div>
+    </section>
+    <section id="register-panel" hidden>
+      <h1>受控登记、对账与回执</h1>
+      <div class="row"><label>业务单号<input id="lookup"></label><label>版本<input type="number" id="lookup-version"></label><button id="refresh">刷新回执</button></div>
+      <h2>登记已审批快照</h2>
+      <p>仅执行服务可写入。普通员工可尝试登记，验证 403 权限边界。</p>
+      <div class="row"><label>登记幂等键<input id="register-idem" placeholder="留空自动生成"></label><label><input id="register-tamper" type="checkbox">篡改摘要</label></div>
+      <div class="row"><button id="register" class="primary">执行 register_quote</button><button id="reconcile">只读对账</button></div>
+      <h2>模拟台账故障演练</h2>
+      <p>回执丢失将触发 UNKNOWN 写锁。请使用只读对账查询外部记录，避免再次写入。</p>
+      <button id="fault">注入下一次登记丢回执故障 (dropNextResponse)</button>
+      <p id="telemetry"></p>
+    </section>
+    <section id="audit-panel" hidden>
+      <h1>审计链与人民币成本台账</h1>
+      <div class="row"><label class="grow">追踪编号 · trace_id<input id="trace"></label><button id="audit">查询审计链</button></div>
+      <pre id="trace-result"></pre>
+      <h2>人民币成本 · CNY</h2>
+      <div class="row"><label>类别<select id="category"><option>reported</option><option>estimated</option><option>unpriced</option><option>subscription</option><option>actual_paid</option></select></label><label>金额（分）<input id="amount" type="number" value="100"></label><button id="add-cost">记一笔</button><button id="costs">查询台账</button></div>
+      <div id="ledger"></div>
+    </section>
+  </article>
+  <aside>
+    <h2>实时回执</h2>
+    <div id="receipt">选择报价版本后查看</div>
+    <h2>操作记录</h2>
+    <div id="history"></div>
+  </aside>
+</main>
+</form>
+</body>
+</html>
