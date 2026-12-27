@@ -53,8 +53,11 @@ export function createMockFeishuBridge({ allow_sensitive_internal_outbound = fal
   }
 }
 
-export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch, allow_sensitive_internal_outbound = false } = {}) {
-  const base = process.env.FEISHU_API_BASE || 'https://open.feishu.cn'
+export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch, allow_sensitive_internal_outbound = false,
+  pcx = false } = {}) {
+  const base = (!pcx && process.env.FEISHU_API_BASE) || 'https://open.feishu.cn'
+  const appId = () => pcx ? process.env.PCX_FEISHU_APP_ID : process.env.FEISHU_APP_ID
+  const appSecret = () => pcx ? process.env.PCX_FEISHU_APP_SECRET : process.env.FEISHU_APP_SECRET
   const tokens = new Set()
   async function api(path, body, bearer) {
     let response, text
@@ -78,7 +81,7 @@ export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch, al
     if (!response.ok || code !== 0) {
       // Never persist raw error pages or echoed credentials.
       let msg = typeof result?.msg === 'string' ? result.msg : ''
-      const secrets = [bearer,process.env.FEISHU_APP_SECRET,...tokens].filter(Boolean)
+      const secrets = [bearer,appSecret(),appId(),...tokens].filter(Boolean)
       for (const value of secrets.sort((a,b) => b.length - a.length)) msg = msg.replaceAll(value,'[redacted]')
       if (/authorization|app_secret|tenant_access_token/i.test(msg)) msg = '[redacted]'
       msg = msg.replaceAll('\0','').slice(0,200).toWellFormed()
@@ -88,7 +91,7 @@ export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch, al
     return result
   }
   async function im(path, body) {
-    const { FEISHU_APP_ID: app_id, FEISHU_APP_SECRET: app_secret } = process.env
+    const app_id = appId(), app_secret = appSecret()
     if (!app_id || !app_secret) throw new Error('Missing FEISHU_APP_ID or FEISHU_APP_SECRET')
     const auth = await api('auth/v3/tenant_access_token/internal',{ app_id, app_secret })
     if (!auth.tenant_access_token) throw new Error('Feishu authentication failed')
@@ -97,7 +100,7 @@ export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch, al
   const membersPath = id => 'chats/' + encodeURIComponent(id) + '/members?member_id_type=open_id'
   return {
     live: true, allow_sensitive_internal_outbound,
-    get botAppId() { return process.env.FEISHU_APP_ID },
+    get botAppId() { return appId() },
     get botOpenId() { return process.env.FEISHU_BOT_OPEN_ID },
     async pullMessages(id) {
       const data = await im('messages?container_id_type=chat&container_id=' + encodeURIComponent(id) + '&page_size=20')

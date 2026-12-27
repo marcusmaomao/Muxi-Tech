@@ -1,5 +1,6 @@
 import { createLiveFeishuBridge } from '../src/feishu_bridge.mjs'
 import { channels } from '../src/unified_connectors.mjs'
+import { digest } from '../src/common.mjs'
 import { mockAdapters } from '../src/adapters.mjs'
 import { sample, invalid } from './sample.mjs'
 import { before, after, test, describe } from 'node:test'
@@ -1663,7 +1664,7 @@ test('R7 channel registry, secret rejection, mandatory stripping and single disp
     await request(path,201,{ caller,body:create(type) })
   const list = (await request(path,200,{ caller:memberR7 })).value
   assert.equal(list.connectors.length,3)
-  assert.equal(list.supported_types.length,8)
+  assert.equal(list.supported_types.length,12)
   const { connector_id } = list.connectors.find(c => c.connector_type === 'dingtalk')
   const url = path + '/' + connector_id
   const patch = { method:'PATCH',caller,body:{ display_name:'Sales',redaction_policy:{ strip_fields:[] } } }
@@ -2690,4 +2691,275 @@ test('R11 manual advance executes a staged run from its snapshot and concurrent 
   assert.equal(await spent(),75)
   const { value:{ runs } } = await r10(workflowRuns + '?workflow_id=' + w.workflow_id)
   assert.deepEqual(runs,[first.value])
+})
+
+const imTypes = ['feishu','dingtalk','dingtalk_webhook','wecom','wecom_webhook','wechat_kf','wechat_service_account']
+const connectorPath = '/v1/internal/connectors'
+const bundlePath = '/v1/internal/solution-bundle'
+const newChannel = (connector_type,mode = 'mock') => ({
+  connector_type,mode,connector_key:'r12-' + mode + '-' + connector_type,display_name:'演示 · ' + connector_type
+})
+
+test('R12 registry refuses personal WeChat and secrets, and reports only tenant counts and environment names', async t => {
+  const probe = connectorPath + '/readiness'
+  await request(probe,401,{ caller:null })
+  await r10(probe + '?tenant_id=t_alpha',404,undefined,beta)
+  await r10(connectorPath,404,{ ...newChannel('wechat_kf'),tenant_id:'t_beta' })
+  await r10(connectorPath,403,newChannel('wechat_kf'),employee('owner','t_alpha',['agent','tenant_admin']))
+  for (const type of ['wechat_personal','wechat_hook','wechat_bot_hook','itchat','wechaty','wechaty_personal'])
+    assert.equal((await r10(connectorPath,400,newChannel(type))).value.code,'unofficial_wechat_hook_forbidden')
+  for (const name of ['webhook_url','app_secret','sign_key','access_token','password','credential']) {
+    const result = await r10(connectorPath,400,{ ...newChannel('wechat_kf'),config_safe:{ nested:[{ [name]:'fixture-a' }] } })
+    assert.equal(result.value.code,'secret_field_forbidden')
+    assert.doesNotMatch(result.text,/fixture-a/)
+  }
+  const transport = t.mock.fn(() => { throw new Error('unexpected delivery') })
+  adapters.cnIm = { liveEnabled:false,transport }
+  t.after(() => { delete adapters.cnIm })
+  for (const type of imTypes) {
+    const { value:c } = await r10(connectorPath,201,newChannel(type,'live'))
+    const path = connectorPath + '/' + c.connector_id
+    const { value:health } = await r10(path + '/test',200,{})
+    assert.equal(health.health_status,'disconnected')
+    assert.equal(health.detail,'missing_env_credentials')
+    assert.equal(health.readiness,'missing_env_credentials')
+    assert.equal(health.simulated,false)
+    await registerAuto('connector_dispatch:' + type,c.connector_key)
+    const { value:sent } = await r10(path + '/dispatch',200,{ payload:{ text:'demo' },explicit_level:'L1_PUBLIC' })
+    assert.equal(sent.dispatched,false)
+    assert.equal(sent.dispatch_calls,0)
+    assert.equal(sent.payload_sent,null)
+    assert.deepEqual(sent.receipt,{ accepted:false,reason:'missing_env_credentials' })
+  }
+  assert.equal(transport.mock.callCount(),0)
+  const { value:matrix } = await r10(probe)
+  const { connectors } = (await r10(connectorPath)).value
+  for (const [group,types] of [['cn_im',imTypes],['business_tools',['paperclip','oa','mcp','ledger','cli_bridge']]]) {
+    assert.deepEqual(matrix[group].map(r => r.connector_type).sort(),[...types].sort())
+    for (const row of matrix[group]) {
+      assert.equal(row.group,group)
+      assert.ok(row.platform_label && row.compliance_mode)
+      assert.ok(['L1_PUBLIC','L2_INTERNAL'].includes(row.default_max_data_level))
+      assert.ok(row.required_env_vars.every(name => /^PCX_[A-Z0-9_]+$/.test(name)))
+      const registered = connectors.filter(c => c.connector_type === row.connector_type)
+      assert.equal(row.configured_count,registered.length)
+      assert.equal(row.mock_count,registered.filter(c => c.mode === 'mock').length)
+      assert.equal(row.live_count,registered.length-row.mock_count)
+      if (group === 'cn_im') {
+        assert.ok(row.required_env_vars.length)
+        assert.equal(row.readiness,'missing_env_credentials')
+      }
+    }
+  }
+})
+
+test('R12 all IM channels redact unclassified L3 values, intercept checkpoints and block before sending', async t => {
+  for (const type of imTypes) {
+    const { value:c } = await r10(connectorPath,201,newChannel(type))
+    const send = (status,body = {}) => r10(connectorPath + '/' + c.connector_id + '/dispatch',status,
+      { payload:{ raw:785321,margin_rate:79 },...body })
+    const spy = t.mock.method(channels.get(type),'dispatch')
+    const rule = { action_type:'connector_dispatch:' + type,channel_scope:c.connector_key }
+    await r10(rulePath,201,{ ...rule,risk_tier:'G1_LIGHT_CONFIRM' })
+    const { value:held } = await send(409)
+    assert.equal(held.code,'CHECKPOINT_REQUIRED')
+    assert.equal(held.dispatch_calls,0)
+    assert.doesNotMatch(JSON.stringify(held.checkpoint.evidence_payload),/785321/)
+    assert.equal(spy.mock.callCount(),0)
+    await decideStep(held.checkpoint_id,reviewer)
+    const { value:sent } = await send(200,{ checkpoint_id:held.checkpoint_id })
+    assert.equal(sent.receipt.accepted,true)
+    assert.deepEqual(sent.payload_sent,{ raw:'[已脱敏:L3]' })
+    assert.deepEqual(spy.mock.calls[0].arguments[1],sent.payload_sent)
+    await r10(rulePath,201,{ ...rule,risk_tier:'G2_STRICT_SOD',require_oa_approval:true })
+    const { value:strict } = await send(409,{ checkpoint_id:held.checkpoint_id,oa_business_no:'R12' })
+    assert.equal(strict.checkpoint.oa_approval_status,'missing')
+    assert.equal((await decideStep(strict.checkpoint_id,reviewer,'approve',409)).value.code,'OA_APPROVAL_REQUIRED')
+    await govern({ ...boundary,scope_type:'connector',scope_ref:c.connector_id })
+    const { value:blocked } = await send(403)
+    assert.equal(blocked.code,'DATA_BOUNDARY_BLOCKED')
+    assert.equal(blocked.dispatch_calls,0)
+    assert.equal(spy.mock.callCount(),1)
+    const events = (await ledger({ channel_type:type })).filter(e => e.connector_id === c.connector_id)
+    assert.deepEqual(events.map(e => e.action_taken),['blocked','blocked','redacted','blocked'])
+    assert.doesNotMatch(JSON.stringify(events),/785321/)
+  }
+})
+
+test('R12 configured webhook reaches only the injected transport after the checkpoint and boundary pass', async t => {
+  const name = 'PCX_WECOM_WEBHOOK_URL', saved = process.env[name]
+  const owner = process.env.PCX_CN_IM_LIVE_TENANT
+  process.env.PCX_CN_IM_LIVE_TENANT = 't_alpha'
+  const transport = t.mock.fn(async () => Response.json({ errcode:0,errmsg:'ok' }))
+  t.after(() => {
+    delete adapters.cnIm
+    if (saved === undefined) delete process.env[name]
+    else process.env[name] = saved
+    if (owner === undefined) delete process.env.PCX_CN_IM_LIVE_TENANT
+    else process.env.PCX_CN_IM_LIVE_TENANT = owner
+  })
+  adapters.cnIm = { liveEnabled:true,transport }
+  delete process.env[name]
+  const { value:c } = await r10(connectorPath,201,{ ...newChannel('wecom_webhook','live'),connector_key:'r12-controlled' })
+  const path = connectorPath + '/' + c.connector_id
+  assert.equal((await r10(path + '/test',200,{})).value.health_status,'disconnected')
+  const endpoint = new URL('https://qyapi.weixin.qq.com/cgi-bin/webhook/send')
+  endpoint.searchParams.set('key','fixture-a')
+  process.env[name] = endpoint.href
+  const probe = await r10(connectorPath + '/readiness')
+  const row = probe.value.cn_im.find(r => r.connector_type === c.connector_type)
+  assert.equal(row.readiness,'live_configured')
+  assert.deepEqual(row.required_env_vars,[name])
+  assert.doesNotMatch(probe.text,/fixture-a|qyapi/)
+  const foreign = await r10(connectorPath,201,newChannel('wecom_webhook','live'),beta)
+  const health = await r10(connectorPath + '/' + foreign.value.connector_id + '/test',200,{},beta)
+  assert.equal(health.value.readiness,'missing_env_credentials')
+  const send = (status,extra = {}) => r10(path + '/dispatch',status,{ payload:{ text:'成本 1234' },...extra })
+  const action = 'connector_dispatch:' + c.connector_type
+  await r10(rulePath,201,{ action_type:action,channel_scope:c.connector_key,risk_tier:'G1_LIGHT_CONFIRM' })
+  const { value:held } = await send(409)
+  await decideStep(held.checkpoint_id,reviewer)
+  endpoint.searchParams.set('key','fixture-b')
+  process.env[name] = endpoint.href
+  await send(409,{ checkpoint_id:held.checkpoint_id })
+  await govern({ ...boundary,scope_type:'connector',scope_ref:c.connector_id })
+  await send(403)
+  assert.equal(transport.mock.callCount(),0)
+  await registerAuto(action,c.connector_key)
+  await govern({ ...boundary,scope_type:'connector',scope_ref:c.connector_id,block_on_violation:false })
+  const result = await send(200)
+  assert.equal(result.value.receipt.accepted,true)
+  assert.equal(transport.mock.callCount(),1)
+  assert.doesNotMatch(transport.mock.calls[0].arguments[1].body,/1234/)
+  const stored = await db.admin.query('SELECT response_body FROM pcx.idempotency_record WHERE resource_key=$1',[c.connector_id])
+  assert.doesNotMatch(result.text + JSON.stringify(stored.rows) + (await r10(connectorPath)).text,/fixture-a|qyapi/)
+})
+
+test('R12 import rejects secrets before opening a database connection, foreign targets, and unauthorized callers', async t => {
+  const connect = t.mock.method(db.pool,'connect')
+  const submit = (body,status = 400,caller = tenantAdmin) => r10(bundlePath + '/import',status,body,caller)
+  for (const nested of [{ token:'fixture-a' },{ key:'fixture-a' },{ client_secret:'fixture-a' },
+    { password:'fixture-a' },{ credentials:['fixture-a'] },{ note:'Bearer fixture-a' }]) {
+    const result = await submit({ bundle:{ workflows:[{ nodes:[nested] }] },dry_run:true })
+    assert.equal(result.value.code,'secret_field_forbidden')
+    assert.doesNotMatch(result.text,/fixture-a/)
+  }
+  assert.equal(connect.mock.callCount(),0)
+  const empty = { schema_version:'pcx-solution-bundle/v1',agents:[],skills:[],data_classifications:[],
+    checkpoint_rules:[],workflows:[],connector_skeletons:[] }
+  await submit({ bundle:empty },403,outsider)
+  await submit({ bundle:empty },403,worker)
+  await submit({ bundle:empty },403,employee('owner','t_alpha',['agent','tenant_admin']))
+  await submit({ bundle:empty,tenant_id:'t_beta' },404)
+  await submit({ bundle:{ ...empty,tenant_id:'t_beta' } },404)
+  await r10(bundlePath + '/logs?tenant_id=t_alpha',404,undefined,beta)
+  await r10(bundlePath + '/export?tenant_id=t_beta',404)
+  await submit({ bundle:{ ...empty,workflows:{} } })
+  await submit({ bundle:empty,dry_run:'false' })
+  const bad = await submit({ ...empty,dry_run:true,connector_skeletons:[newChannel('wechat_hook')] })
+  assert.equal(bad.value.code,'unofficial_wechat_hook_forbidden')
+})
+
+test('R12 portable definitions round trip across tenants with no source identifiers, duplicate rows or version churn', async () => {
+  const agent = (agent_key,reports_to_agent_id = null) => r10('/v1/internal/agents',201,{
+    agent_key,display_name:agent_key,adapter_type:'mock_cli',role_title:'复核',reports_to_agent_id
+  })
+  const { value:parent } = await agent('r12-lead')
+  const { value:child } = await agent('r12-child',parent.agent_id)
+  const { value:channel } = await r10(connectorPath,201,{ ...newChannel('wechat_kf','live'),connector_key:'r12-bundle',
+    config_safe:{ group_id:'local-only',group_scope_policy:'internal' } })
+  const { value:skill } = await r10(skills,201,{ skill_code:'r12-review',name:'确认交付',allowed_connector_types:['wechat_kf'] })
+  await r10(classifications,201,{ field_pattern:'r12_field',data_level:'L3_CONFIDENTIAL' })
+  await r10(rulePath,201,{ action_type:'r12-review',risk_tier:'G2_STRICT_SOD',require_oa_approval:true })
+  const { value:w } = await r10(workflows,201,flow('r12-solution',[{
+    ...step(skill.skill_code,'G2_STRICT_SOD'),assigned_agent_id:child.agent_id,connector_id:channel.connector_id
+  }]))
+  const exported = await r10(bundlePath + '/export')
+  const { value:bundle } = exported
+  assert.equal(bundle.schema_version,'pcx-solution-bundle/v1')
+  assert.ok(bundle.source_tenant_label && Number.isFinite(Date.parse(bundle.exported_at)))
+  const sections = ['agents','skills','data_classifications','checkpoint_rules','workflows','connector_skeletons']
+  for (const name of sections) assert.ok(bundle[name].length,name)
+  assert.ok(bundle.connector_skeletons.every(c => c.mode === 'mock'))
+  assert.doesNotMatch(exported.text,/local-only|"(?:tenant_id|created_by|spent_month_fen|app_secret|token|password)"/)
+  for (const id of [parent.agent_id,child.agent_id,skill.id,channel.connector_id,w.workflow_id,w.nodes[0].node_id])
+    assert.ok(!exported.text.includes(id))
+  const workflow = bundle.workflows.find(row => row.workflow_key === w.workflow_key)
+  assert.equal(workflow.nodes[0].agent_key,child.agent_key)
+  assert.equal(workflow.nodes[0].connector_key,channel.connector_key)
+  const logs = async caller => (await r10(bundlePath + '/logs',200,undefined,caller)).value.logs
+  const sha = digest(bundle), [sourceLog] = await logs(tenantAdmin)
+  assert.equal(sourceLog.action,'export')
+  assert.equal(sourceLog.bundle_sha256,sha)
+  const submit = (body,status = 200) => r10(bundlePath + '/import',status,body,beta)
+  const target = async () => (await db.tx('t_beta',c => c.query(`SELECT
+    (SELECT count(*) FROM pcx.enterprise_agent) AS agents,(SELECT count(*) FROM pcx.skill_registry) AS skills,
+    (SELECT count(*) FROM pcx.data_classification) AS data_classifications,
+    (SELECT count(*) FROM pcx.checkpoint_rule) AS checkpoint_rules,(SELECT count(*) FROM pcx.business_workflow) AS workflows,
+    (SELECT count(*) FROM pcx.channel_connector) AS connector_skeletons,
+    (SELECT count(*) FROM pcx.workflow_node) AS nodes,(SELECT count(*) FROM pcx.workflow_version) AS versions`),'app')).rows[0]
+  const before = await target()
+  const { value:dry } = await submit({ bundle,dry_run:true })
+  assert.equal(dry.dry_run,true)
+  assert.equal(dry.bundle_sha256,sha)
+  for (const name of sections) {
+    const { total,create,update } = dry.preview[name]
+    assert.equal(total,bundle[name].length)
+    assert.equal(total,create + update)
+  }
+  assert.deepEqual(await target(),before)
+  const cyclic = structuredClone(bundle)
+  cyclic.agents.find(a => a.agent_key === parent.agent_key).reports_to_agent_key = child.agent_key
+  assert.equal((await submit({ bundle:cyclic },400)).value.code,'circular_reporting_line')
+  const foreign = structuredClone(bundle)
+  foreign.workflows.find(row => row.workflow_key === w.workflow_key).nodes[0].agent_key = 'unknown-parent'
+  await submit({ bundle:foreign },404)
+  assert.deepEqual(await target(),before)
+  const { value:applied } = await submit({ bundle })
+  assert.equal(applied.applied,true)
+  assert.equal(applied.dry_run,false)
+  assert.equal(applied.bundle_sha256,sha)
+  const after = await target()
+  for (const name of sections) {
+    assert.equal(applied.counts[name],bundle[name].length)
+    assert.equal(Number(after[name]),Number(before[name]) + dry.preview[name].create)
+  }
+  const readWorkflow = async () => (await r10(workflows,200,undefined,beta)).value.workflows.find(x => x.workflow_key === w.workflow_key)
+  const imported = await readWorkflow()
+  const { agents } = (await r10('/v1/internal/agents',200,undefined,beta)).value
+  const local = key => agents.find(a => a.agent_key === key)
+  assert.equal(local(child.agent_key).reports_to_agent_id,local(parent.agent_key).agent_id)
+  assert.equal(imported.nodes[0].assigned_agent_id,local(child.agent_key).agent_id)
+  const { connectors } = (await r10(connectorPath,200,undefined,beta)).value
+  const skeleton = connectors.find(c => c.connector_key === channel.connector_key)
+  assert.equal(skeleton.mode,'mock')
+  assert.equal(imported.nodes[0].connector_id,skeleton.connector_id)
+  assert.notEqual(skeleton.connector_id,channel.connector_id)
+  await r10(workflows + '/' + w.workflow_id,404,undefined,beta)
+  assert.deepEqual((await submit({ bundle })).value,applied)
+  assert.deepEqual(await target(),after)
+  assert.deepEqual(await readWorkflow(),imported)
+  assert.deepEqual((await logs(beta)).filter(l => l.bundle_sha256 === sha).map(l => l.action),
+    ['import_apply','import_apply','import_dry_run'])
+  assert.deepEqual(await logs(tenantAdmin),[sourceLog])
+})
+
+test('R12 failure to append the apply log rolls back the import, and live input cannot enable a delivery', async () => {
+  const channel = { ...newChannel('wechat_service_account','live'),connector_key:'rollback-demo',
+    config_safe:{ open_id:'only-in-source' } }
+  const bundle = { schema_version:'pcx-solution-bundle/v1',agents:[],skills:[],data_classifications:[],
+    checkpoint_rules:[],workflows:[],connector_skeletons:[channel] }
+  const lookup = async () => (await r10(connectorPath,200,undefined,beta)).value.connectors
+    .find(c => c.connector_key === channel.connector_key)
+  await db.admin.query('REVOKE INSERT ON pcx.solution_bundle_log FROM pcx_app_t_beta')
+  try {
+    await r10(bundlePath + '/import',503,{ bundle },beta)
+    assert.equal(await lookup(),undefined)
+  } finally {
+    await db.admin.query("CALL pcx.grant_tenant_r12('t_beta')")
+  }
+  await r10(bundlePath + '/import',200,{ ...bundle,dry_run:false },beta)
+  const saved = await lookup()
+  assert.equal(saved.mode,'mock')
+  assert.deepEqual(saved.config_safe,{})
 })

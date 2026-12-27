@@ -22,6 +22,7 @@
 <button id="attention" hidden></button>
 <main>
   <nav aria-label="业务流程">
+    <button id="nav-menu" aria-expanded="false">全部导航</button>
     <small>控制面</small>
     <button id="nav-collab">房间协作</button>
     <button id="nav-agents">Agents 管理</button>
@@ -46,6 +47,16 @@
     <button id="nav-checkpoints">08　人工确认点</button>
   </nav>
   <article>
+    <details id="demo-guide" open>
+      <summary>控制台 · 1 分钟客户演示</summary>
+      <small>首次演示请先安装行业模板并点击「运行流程」，生成待处理的人工确认点。</small>
+      <div>
+        <button id="demo-install">1. 安装行业方案</button>
+        <button id="demo-boundary">2. 触发出站边界 L3 拦截演示</button>
+        <button id="demo-review">3. 处理 G1/G2 人工确认点与预算拦截</button>
+        <button id="demo-export">4. 查看审计与导出行业方案包</button>
+      </div>
+    </details>
     <div role="status" id="status" data-seq="0">正在建立演示会话…</div>
     <section id="collab" hidden>
       <div class="row"><h1 id="room-title">房间协作</h1><button id="reload">刷新动态</button></div>
@@ -97,12 +108,19 @@
       <div class="row"><h1>统一连接器</h1><span id="connector-summary"></span></div>
       <details class="studio-editor" id="connector-wizard" open>
         <summary>新建连接器</summary>
-        <p>凭据仅由环境变量/保险库托管，表单与后端严格拒绝任何密钥字段入库或回显</p>
+        <p>实时凭据仅从服务端环境变量读取。请勿填写密钥、口令或群机器人地址。</p>
         <fieldset id="connector-editor" class="fields" disabled>
           <label>连接器标识<input id="connector-key" placeholder="sales-group"></label>
           <label>接入渠道<select id="connector-type"></select></label>
           <label>名称<input id="connector-name" placeholder="销售协作群"></label>
-          <label>模式<select id="connector-mode"><option value="mock">模拟</option><option value="live">实时（尚未接通）</option></select></label>
+          <label>模式<select id="connector-mode"><option value="mock">模拟</option><option value="live">实时（需服务端启用）</option></select></label>
+          <label data-im-type="feishu" hidden>飞书群 ID<input id="connector-chat_id" name="chat_id"></label>
+          <label data-im-type="dingtalk" hidden>钉钉群 ID<input id="connector-group_id" name="group_id"></label>
+          <label data-im-type="wecom" hidden>企业微信接收人 ID<input id="connector-touser" name="touser"></label>
+          <label data-im-type="wecom" hidden>企业微信应用编号<input id="connector-agent_id" name="agent_id" inputmode="numeric"></label>
+          <label data-im-type="wechat_kf" hidden>微信客服外部联系人 ID<input id="connector-external_userid" name="external_userid"></label>
+          <label data-im-type="wechat_kf" hidden>微信客服账号 ID<input id="connector-open_kfid" name="open_kfid"></label>
+          <label data-im-type="wechat_service_account" hidden>服务号接收人 OpenID<input id="connector-open_id" name="open_id"></label>
           <label class="mcp-only prompt" hidden>允许工具白名单<input id="mcp-tools" placeholder="docs.search, crm.read_quote"></label>
           <label class="mcp-only" hidden>最高数据密级<select id="mcp-level"></select></label>
           <label class="mcp-only" hidden>模拟传输<select id="mcp-transport"><option>stdio_disabled</option><option>http_mock</option></select></label>
@@ -113,7 +131,27 @@
           <button class="primary" id="connector-create">新建连接器</button>
         </fieldset>
       </details>
-      <div id="connector-grid"></div>
+      <div class="connector-layout">
+        <div id="connector-grid"></div>
+        <section id="bundle-panel" class="studio-editor" hidden>
+          <h2>行业方案包导出与导入（Paperclip 风格）</h2>
+          <p>仅迁移方案配置。导入时所有连接器均设为模拟模式。</p>
+          <div class="row">
+            <button id="bundle-export" class="primary">导出方案包</button>
+            <a id="bundle-download" download="pcx-solution-bundle.json" hidden>下载 JSON</a>
+          </div>
+          <div id="bundle-counts" aria-live="polite"></div>
+          <pre id="bundle-preview" aria-label="无密钥方案包 JSON 预览"></pre>
+          <label>导入方案包 JSON<textarea id="bundle-input" spellcheck="false" rows="3" placeholder="粘贴已导出的方案包，请勿包含凭据"></textarea></label>
+          <div class="row">
+            <button id="bundle-dry-run">干跑预览 (dry_run)</button>
+            <button id="bundle-apply" class="primary">一键导入应用</button>
+          </div>
+          <div id="bundle-result" aria-live="polite"></div>
+          <h2>最近的方案包操作</h2>
+          <ol id="bundle-logs"></ol>
+        </section>
+      </div>
       <pre id="dispatch-preview"></pre>
     </section>
     <section id="view-workflows" hidden>
@@ -181,7 +219,7 @@
             </fieldset>
           </div>
           <div id="boundary-list" aria-label="已保存策略"></div>
-          <div class="studio-editor preview-box">
+          <div id="boundary-demo" class="studio-editor preview-box">
             <div class="row"><strong>出站脱敏预览器</strong><small>按上方设置试算，不发送</small></div>
             <label>测试文本<textarea id="boundary-text" rows="2">对外报价单 1,280 元；内部评审；成本 980 元；底价 1,080 元；模拟凭据示例</textarea></label>
             <div class="row"><button id="boundary-preview" class="primary">预览脱敏结果</button><small>请勿输入真实凭据</small></div>
@@ -225,7 +263,7 @@
     </section>
     <section id="checkpoints" hidden>
       <div class="row"><h1>人工确认点</h1><span id="checkpoint-summary"></span></div>
-      <details class="studio-editor" open>
+      <details id="checkpoint-compose" class="studio-editor" open>
         <summary>创建确认点</summary>
         <fieldset id="checkpoint-editor" class="fields" disabled>
           <label>风险等级<select id="checkpoint-tier"></select></label>
@@ -244,12 +282,15 @@
           <button id="checkpoint-create" class="primary">创建确认点</button>
         </fieldset>
       </details>
-      <div class="row">
-        <label>状态<select id="checkpoint-status"></select></label>
-        <label>风险等级<select id="checkpoint-risk"></select></label>
-        <label class="grow">房间<select id="checkpoint-room-filter"></select></label>
-        <button id="checkpoint-filter">筛选</button>
-      </div>
+      <details id="checkpoint-filters" open>
+        <summary>筛选确认点</summary>
+        <div class="row">
+          <label>状态<select id="checkpoint-status"></select></label>
+          <label>风险等级<select id="checkpoint-risk"></select></label>
+          <label class="grow">房间<select id="checkpoint-room-filter"></select></label>
+          <button id="checkpoint-filter">筛选</button>
+        </div>
+      </details>
       <div id="checkpoint-list"></div>
       <div id="checkpoint-rules" hidden>
         <h2>确认点规则引擎</h2>

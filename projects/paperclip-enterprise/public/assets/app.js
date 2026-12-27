@@ -22,7 +22,23 @@ function rightTab(name) {
   }
 }
 for (const key of Object.keys(rightPanels)) $('right-tab-' + key).onclick = () => rightTab(key)
+const mobile = matchMedia('(max-width: 768px)')
+function navigation(expanded) {
+  $('nav-menu').setAttribute('aria-expanded',String(expanded))
+  show('nav-menu',expanded ? '收起导航' : '全部导航')
+}
+$('nav-menu').onclick = () => navigation($('nav-menu').getAttribute('aria-expanded') !== 'true')
+function resizeWorkbench() {
+  navigation(false)
+  $('checkpoint-compose').open = $('checkpoint-filters').open = !mobile.matches
+  $('demo-guide').open = !mobile.matches || !$('collab').hidden
+}
+mobile.addEventListener('change',resizeWorkbench)
+resizeWorkbench()
 function tab(name) {
+  navigation(false)
+  $('demo-guide').hidden = !['collab','workflows','data-boundaries','checkpoints','connectors'].includes(name)
+  $('demo-guide').open = !mobile.matches || name === 'collab'
   document.querySelector('main').classList.toggle('studio',['agents','connectors','workflows','data-boundaries','checkpoints'].includes(name))
   rightTab(name === 'collab' ? 'permissions' : 'receipts')
   for (const item of panels) {
@@ -147,6 +163,8 @@ function switchSession() {
     if (tenant !== value('tenant')) reset()
     for (const name of ['agent-summary','agent-tree','agent-list','agent-parent','connector-summary','connector-grid','dispatch-preview'])
       $(name).replaceChildren()
+    clearBundle()
+    for (const input of $('connector-editor').querySelectorAll('input')) input.value = ''
     clearGovernance()
     clearWorkflows()
     $('agent-editor').disabled = $('connector-editor').disabled = true
@@ -927,7 +945,9 @@ bind('tool-create',() => changeExecution(executionPath('tool-grants'),{ tool_nam
   action_scope:value('tool-scope'),target_principal:value('tool-principal') }))
 
 
-const channelNames = { dingtalk:'钉钉',feishu:'飞书',wecom:'企业微信',paperclip:'Paperclip',oa:'OA',ledger:'台账',cli_bridge:'CLI 桥接',mcp:'MCP 连接器' }
+const channelNames = { dingtalk:'钉钉',dingtalk_webhook:'钉钉群机器人',feishu:'飞书',wecom:'企业微信',
+  wecom_webhook:'企业微信群机器人',wechat_kf:'微信客服',wechat_service_account:'微信服务号 / 公众号',
+  paperclip:'Paperclip',oa:'OA',ledger:'台账',cli_bridge:'CLI 桥接',mcp:'MCP 连接器' }
 const agentStates = { active:'运行中',paused:'已暂停',terminated:'已停用' }
 const healthLabels = { mock_ready:'模拟就绪',connected:'已连接',disconnected:'未连接',degraded:'降级' }
 const studioPath = view => '/v1/internal/' + view
@@ -936,7 +956,12 @@ const budgetLabel = fen => money(fen) + ' · ' + fen + ' 分'
 async function loadStudio(view, background = false) {
   const { data } = await request(studioPath(view),undefined,{ background })
   if (view === 'agents') renderAgents(data)
-  else renderConnectors(data)
+  else {
+    const readiness = await request(studioPath('connectors/readiness'),undefined,{ background:true })
+    renderConnectors(data,readiness.data)
+    $('bundle-panel').hidden = !employee() || !data.can_manage
+    if (!$('bundle-panel').hidden) await loadBundleLogs()
+  }
   return data.can_manage ? '' : '只读视角 · 请由目录管理员或复核人管理'
 }
 for (const view of ['agents','connectors']) {
@@ -1050,59 +1075,155 @@ async function sendSample(c) {
   }
 }
 
-function renderConnectors({ connectors,supported_types,can_manage }) {
+const connectorGroups = {
+  cn_im:'国内 IM 四大通道（飞书 / 钉钉 / 企业微信 / 微信合规机器人）',
+  business_tools:'业务与工具（Paperclip / OA / MCP / 账本）'
+}
+function renderConnectors({ connectors,supported_types,can_manage },readiness) {
   $('connector-editor').disabled = !can_manage
-  show('connector-summary',connectors.length + ' 个已登记 · ' + supported_types.length + ' 种接入渠道')
+  show('connector-summary',connectors.length + ' 个已登记 · ' + supported_types.length + ' 种接入渠道 · 密级标识为默认出站上限')
   const select = $('connector-type'), previous = select.value
-  select.replaceChildren(...supported_types.map(type => option(channelNames[type],type)))
+  select.replaceChildren(...supported_types.map(type => {
+    const item = option(channelNames[type],type)
+    if (readiness.cn_im.some(entry => entry.connector_type === type)) item.dataset.im = 'true'
+    return item
+  }))
   if (previous) select.value = previous
   select.onchange()
   $('connector-grid').replaceChildren()
-  for (const type of supported_types) {
-    const registered = connectors.filter(c => c.connector_type === type)
-    for (const c of registered.length ? registered : [null]) {
-      const card = element('div','')
-      card.className = 'studio-card'
-      const live = c?.mode === 'live'
-      card.append(element('strong',channelNames[type]),badge(live ? '实时' : '模拟',''),
-        badge(c ? healthLabels[c.health_status] : '待配置',!c ? 'neutral' : live ? 'warning' : 'ready'),
-        element('p',c ? c.display_name + ' · ' + c.connector_key : type),
-        badge('默认脱敏: cost_fen / internal_cost / margin_rate / oa_instance','policy'))
-      const actions = element('div','')
-      actions.className = 'row'
-      if (c) {
-        if (type === 'mcp') renderMcp(card,c)
-        if (c.last_checked_at) card.append(element('small','最近测试 ' + new Date(c.last_checked_at).toLocaleString()))
-        const path = '/' + c.connector_id
-        actions.append(control('连通性测试','connector-test-' + c.connector_key,async () => {
-          const result = await studioChange('connectors',path + '/test',{})
-          return channelNames[type] + ' · ' + healthLabels[result.health_status]
-        }))
-        if (!live && (type !== 'mcp' || c.config_safe.allowed_tools.length))
-          actions.append(control('模拟安全分发','connector-send-' + c.connector_key,() => sendSample(c)))
-      } else {
-        const setup = element('button','配置' + channelNames[type])
+  for (const [group,label] of Object.entries(connectorGroups)) {
+    const section = element('section','',group)
+    const matrix = element('div',''), cards = element('div','')
+    matrix.className = 'readiness-matrix'
+    cards.className = 'connector-instances'
+    section.append(element('h2',label),matrix,cards)
+    for (const entry of readiness[group]) {
+      const type = entry.connector_type
+      const row = element('div','','readiness-' + type)
+      const platform = element('strong',channelNames[type])
+      platform.title = entry.platform_label + ' · ' + type
+      const state = badge(entry.readiness,entry.readiness === 'missing_env_credentials' ? 'warning' : 'ready')
+      state.title = '已登记 ' + entry.configured_count + ' · 实时 ' + entry.live_count + ' · 模拟 ' + entry.mock_count
+      row.append(platform,element('span',entry.compliance_mode),levelBadge(entry.default_max_data_level),state)
+      if (can_manage) {
+        const setup = element('button','配置')
         setup.type = 'button'
+        setup.setAttribute('aria-label','配置' + channelNames[type])
         setup.onclick = () => {
           $('connector-wizard').open = true
           select.value = type
           select.onchange()
           $('connector-key').focus()
         }
-        actions.append(setup)
+        row.append(setup)
       }
-      if (can_manage) card.append(actions)
-      $('connector-grid').append(card)
+      matrix.append(row)
+      for (const c of connectors.filter(c => c.connector_type === type))
+        cards.append(connectorCard(c,can_manage))
     }
+    $('connector-grid').append(section)
   }
 }
+
+function connectorCard(c,canManage) {
+  const type = c.connector_type, live = c.mode === 'live'
+  const card = element('div','')
+  card.className = 'studio-card'
+  card.append(element('strong',c.display_name),badge(live ? '实时' : '模拟',''),
+    badge(healthLabels[c.health_status],live ? 'warning' : 'ready'),
+    element('p',channelNames[type] + ' · ' + c.connector_key),
+    badge('默认脱敏 · ' + c.redaction_policy.strip_fields.join(' / '),'policy'))
+  if (type === 'mcp') renderMcp(card,c)
+  if (c.last_checked_at) card.append(element('small','最近测试 ' + new Date(c.last_checked_at).toLocaleString()))
+  if (canManage) {
+    const actions = element('div','')
+    actions.className = 'row'
+    actions.append(control('连通性测试','connector-test-' + c.connector_key,async () => {
+      const result = await studioChange('connectors','/' + c.connector_id + '/test',{})
+      return channelNames[type] + ' · ' + healthLabels[result.health_status]
+    }))
+    if (!live && (type !== 'mcp' || c.config_safe.allowed_tools.length))
+      actions.append(control('模拟安全分发','connector-send-' + c.connector_key,() => sendSample(c)))
+    card.append(actions)
+  }
+  return card
+}
+
+const bundlePath = studioPath('solution-bundle/')
+const bundleSections = { agents:'Agents',skills:'技能',data_classifications:'分类',checkpoint_rules:'规则',
+  workflows:'流程',connector_skeletons:'连接器' }
+
+function clearBundle() {
+  const link = $('bundle-download')
+  if (link.href) URL.revokeObjectURL(link.href)
+  link.removeAttribute('href')
+  link.hidden = $('bundle-panel').hidden = true
+  $('bundle-input').value = ''
+  for (const name of ['bundle-preview','bundle-counts','bundle-logs','bundle-result']) $(name).replaceChildren()
+}
+
+async function loadBundleLogs() {
+  const { data } = await request(bundlePath + 'logs',undefined,{ background:true })
+  const labels = { export:'导出',import_dry_run:'干跑预览',import_apply:'导入应用' }
+  show('bundle-logs',data.logs.length ? '' : '暂无操作记录')
+  for (const log of data.logs.slice(0,5)) {
+    const item = element('li','')
+    item.append(badge(labels[log.action],'neutral'),element('time',new Date(log.created_at).toLocaleString()),
+      element('small',log.actor + ' · ' + log.bundle_sha256.slice(0,12)))
+    $('bundle-logs').append(item)
+  }
+}
+
+bind('bundle-export',async () => {
+  const { data } = await request(bundlePath + 'export')
+  const link = $('bundle-download')
+  if (link.href) URL.revokeObjectURL(link.href)
+  json('bundle-preview',data)
+  link.href = URL.createObjectURL(new Blob([$('bundle-preview').textContent],{ type:'application/json' }))
+  link.hidden = false
+  $('bundle-counts').replaceChildren(...Object.entries(bundleSections)
+    .map(([key,label]) => badge(label + ' ' + data[key].length,'ready')))
+  await loadBundleLogs()
+  return '已生成无密钥 JSON'
+})
+
+$('bundle-input').oninput = () => show('bundle-result','')
+async function importBundle(dry_run) {
+  let bundle
+  show('bundle-result','')
+  try { bundle = JSON.parse(value('bundle-input')) }
+  catch { throw Object.assign(new Error('请粘贴有效的方案包 JSON'),{ code:'invalid_json' }) }
+  let data
+  try { data = (await request(bundlePath + 'import',{ bundle,dry_run })).data }
+  catch (error) {
+    if (error.code === 'secret_field_forbidden') $('bundle-input').value = ''
+    throw error
+  }
+  const counts = dry_run ? data.preview : data.counts
+  const summary = Object.entries(bundleSections).map(([key,label]) => {
+    const count = counts[key]
+    return element('div',label + ' · ' + (dry_run ? '新增 ' + count.create + ' / 更新 ' + count.update : count))
+  })
+  $('bundle-result').replaceChildren(element('strong',dry_run ? '干跑预览 · 尚未应用' : '已应用'),...summary)
+  if (dry_run) await loadBundleLogs()
+  else await loadStudio('connectors',true)
+}
+bind('bundle-dry-run',() => importBundle(true))
+bind('bundle-apply',() => importBundle(false))
 
 bind('connector-create',async () => {
   const mcp = value('connector-type') === 'mcp'
   const config_safe = mcp ? { allowed_tools:splitFields('mcp-tools'),max_data_level:value('mcp-level'),
     transport_mode:value('mcp-transport') } : { group_scope_policy:value('connector-scope') }
+  for (const input of $('connector-editor').querySelectorAll('[data-im-type] input:required')) {
+    const destination = input.value.trim()
+    if (!destination) throw Object.assign(new Error('请填写' + input.closest('label').textContent),{ code:'missing_destination' })
+    if (input.name === 'agent_id' && (!/^[1-9]\d*$/.test(destination) || !Number.isSafeInteger(Number(destination))))
+      throw Object.assign(new Error('企业微信应用编号须为安全范围内的正整数'),{ code:'invalid_agent_id' })
+    config_safe[input.name] = input.name === 'agent_id' ? Number(destination) : destination
+  }
   for (const [name,key] of [['app','app_id'],['corp','corp_id'],['endpoint','endpoint_url']]) {
-    if (mcp) break
+    if ($('connector-' + name).closest('label').hidden) continue
     const input = value('connector-' + name)
     if (name === 'endpoint' && input) {
       let url
@@ -1159,12 +1280,20 @@ $('classification-strategy').onchange = () => {
   $('classification-replacement').disabled = value('classification-strategy') !== 'placeholder'
 }
 
-$('connector-type').onchange = () => {
+$('connector-mode').onchange = $('connector-type').onchange = () => {
   const mcp = value('connector-type') === 'mcp'
   if (mcp) $('connector-mode').value = 'mock'
   $('connector-mode').disabled = mcp
   for (const label of document.querySelectorAll('.mcp-only')) label.hidden = !mcp
-  for (const name of ['app','corp','endpoint','scope']) $('connector-' + name).closest('label').hidden = mcp
+  const im = $('connector-type').selectedOptions[0]?.dataset.im === 'true'
+  $('connector-scope').closest('label').hidden = mcp
+  for (const name of ['app','corp','endpoint']) $('connector-' + name).closest('label').hidden = mcp || im
+  for (const label of $('connector-editor').querySelectorAll('[data-im-type]')) {
+    const input = label.querySelector('input')
+    label.hidden = value('connector-mode') !== 'live' || label.dataset.imType !== value('connector-type')
+    input.required = !label.hidden
+    if (label.hidden) input.value = ''
+  }
 }
 function renderMcp(card,c) {
   const config = c.config_safe
@@ -1245,16 +1374,19 @@ bind('boundary-save',async () => {
   return '已更新 ' + data.scope_ref
 })
 for (const key of ['boundary-editor','boundary-text']) $(key).oninput = () => show('boundary-result','')
-bind('boundary-preview',async () => {
-  const { scope_type,scope_ref,...policy } = policyForm()
+async function previewBoundary(text,policy) {
   const { data } = await request(studioPath('data-boundaries') + '/preview',{
-    text:value('boundary-text'),...policy,record_event:true })
+    text,...policy,record_event:true })
   const decision = { allow:'放行',redact_only:'脱敏后放行',block:'超出上限 · 阻断' }[data.decision]
   $('boundary-result').replaceChildren(line('原始密级命中',...data.matched_levels.map(levelBadge)),
     line('出站判定',badge(decision,data.blocked ? 'blocked' : 'ready')),
     element('small','脱敏后对方可见内容' + (data.blocked ? '（仅预览）' : '')),element('p',data.recipient_preview.text || '无'))
   if (!$('boundary-management').hidden) await loadEvents()
   return decision
+}
+bind('boundary-preview',() => {
+  const { scope_type,scope_ref,...policy } = policyForm()
+  return previewBoundary(value('boundary-text'),policy)
 })
 
 const classificationsPath = studioPath('data-boundaries/classifications')
@@ -1728,6 +1860,38 @@ bind('workflow-checkpoint',async () => {
     card.scrollIntoView({ block:'center' })
     card.querySelector('input')?.focus()
   })
+})
+
+function highlight(target) {
+  const panel = $(target)
+  panel.classList.add('demo-highlight')
+  panel.scrollIntoView({ block:panel.offsetHeight > innerHeight * 0.75 ? 'start' : 'center' })
+  setTimeout(() => panel.classList.remove('demo-highlight'),2000)
+}
+bind('demo-install',async () => {
+  tab('workflows')
+  await loadWorkflows()
+  highlight(employee() ? 'workflow-templates' : 'workflow-notice')
+})
+bind('demo-boundary',async () => {
+  tab('data-boundaries')
+  await loadBoundaries()
+  // Run a fixed example without saving a policy or forwarding user input.
+  const decision = await previewBoundary('采购单价 980 元',{ max_outbound_level:'L2_INTERNAL',block_on_violation:true })
+  $('boundary-result').prepend(element('small','演示样例 · 采购单价，出站上限 L2'))
+  highlight('boundary-demo')
+  return decision
+})
+bind('demo-review',async () => {
+  await openCheckpoints('pending')
+  highlight('checkpoint-list')
+})
+bind('demo-export',async () => {
+  tab('connectors')
+  $('connector-wizard').open = false
+  const detail = await loadStudio('connectors')
+  highlight($('bundle-panel').hidden ? 'connector-grid' : 'bundle-panel')
+  return detail
 })
 
 switchSession()

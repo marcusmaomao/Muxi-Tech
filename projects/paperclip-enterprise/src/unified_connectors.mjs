@@ -1,16 +1,29 @@
 import { dataLevel, levels, previewBoundary, secretField } from './data_boundary.mjs'
 import { digest, fail, field } from './common.mjs'
+import { cnIm,createCnImAdapter } from './cn_im_adapters.mjs'
 
 const mandatory = ['cost_fen','internal_cost','margin_rate','oa_instance']
+const references = new Set(['agent_key','reports_to_agent_key','connector_key','workflow_key','node_key',
+  'skill_key','idempotency_key','template_key','item_key'])
+
+function credentialName(name) {
+  if (references.has(name)) return false
+  const normalized = name.normalize('NFKC').replace(/[^a-z0-9]/gi,'')
+  return secretField(name) || /(?:^|[^a-z0-9])key$/i.test(name) || /[a-z]Key$/.test(name) ||
+    /(?:^key|(?:app|api|sign|client|public|private|encryption|webhook|auth)key|webhook(?:url|sign)?|signature|^sign)$/i.test(normalized)
+}
+
+const inlineCredential = /(?:key|sign(?:ature)?|webhook(?:_?url)?)["']?\s*[:=]|https?:\/\/[^/\s]+@|\/cgi-bin\/webhook\/send\?/i
 
 export function rejectSecrets(value, { redactText = false } = {}, depth = 0) {
   if (depth > 64) fail(400,'invalid_depth')
   if (typeof value === 'string' && (!value.isWellFormed() || value.includes('\0'))) fail(400,'invalid_text')
-  if (!redactText && typeof value === 'string' && !levels.includes(value) && secretField(value))
+  if (typeof value === 'string' && !levels.includes(value) &&
+      (inlineCredential.test(value.normalize('NFKC')) || (!redactText && secretField(value))))
     fail(400,'secret_field_forbidden')
   if (!value || typeof value !== 'object') return
   for (const [name,item] of Object.entries(value)) {
-    if (secretField(name)) fail(400,'secret_field_forbidden')
+    if (credentialName(name)) fail(400,'secret_field_forbidden')
     if (!field(name)) fail(400,'invalid_field')
     rejectSecrets(item,{ redactText },depth + 1)
   }
@@ -38,6 +51,14 @@ export function safeConfig(config, type) {
     try { url = new URL(config.endpoint_url) } catch { fail(400,'invalid_endpoint') }
     if (url.username || url.password || url.search || url.hash) fail(400,'secret_field_forbidden')
     if (!['http:','https:'].includes(url.protocol)) fail(400,'invalid_endpoint')
+  }
+  if (cnIm.has(type)) {
+    // Provider identity and endpoints are deployment settings. Only retain
+    // routing and policy metadata supplied by the tenant.
+    const allowed = ['group_scope_policy','read_only','allowed_tools','max_data_level',
+      'group_id','chat_id','touser','agent_id','external_userid','open_kfid','open_id']
+    if (config.read_only !== undefined && typeof config.read_only !== 'boolean') fail(400,'invalid_read_only')
+    return Object.fromEntries(Object.entries(config).filter(([name]) => allowed.includes(name)))
   }
   return config
 }
@@ -73,34 +94,7 @@ export class ChannelAdapter {
   dispatch(connector, sanitizedPayload, idempotencyKey) {
     if (connector.mode !== 'mock') return { accepted:false,reason:'live_transport_unavailable' }
     const message = this.envelope(connector,sanitizedPayload)
-    return { accepted:true,channel:this.type,receipt_id:digest([connector.connector_id,message,idempotencyKey]),
-      ...this.routingReceipt(message) }
-  }
-
-  routingReceipt() {
-    return {}
-  }
-}
-
-class GroupBridge extends ChannelAdapter {
-  envelope(connector, payload) {
-    const { group_scope_policy = 'internal',group_id } = connector.config_safe ?? {}
-    return { ...super.envelope(connector,payload),group_scope_policy,
-      destination:group_id ?? payload.group_id ?? connector.connector_id }
-  }
-
-  routingReceipt({ destination,group_scope_policy }) {
-    return { group_id:destination,group_scope_policy }
-  }
-}
-
-class DingTalkBridge extends GroupBridge {
-  constructor() { super('dingtalk') }
-
-  envelope(connector, payload) {
-    const group = super.envelope(connector,payload)
-    return { ...group,openConversationId:group.destination,
-      msgKey:'sampleText',msgParam:{ content:typeof payload.text === 'string' ? payload.text : JSON.stringify(payload) } }
+    return { accepted:true,channel:this.type,receipt_id:digest([connector.connector_id,message,idempotencyKey]) }
   }
 }
 
@@ -127,8 +121,7 @@ class McpAdapter extends ChannelAdapter {
 }
 
 export const channels = new Map([
-  ['dingtalk',new DingTalkBridge()],
-  ...['feishu','wecom'].map(type => [type,new GroupBridge(type)]),
+  ...[...cnIm.keys()].map(type => [type,createCnImAdapter(type)]),
   ...['paperclip','oa','ledger','cli_bridge'].map(type => [type,new ChannelAdapter(type)]),
   ['mcp',new McpAdapter()]
 ])

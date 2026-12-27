@@ -1,7 +1,8 @@
 import { governanceRequest, governanceRoutes } from './governance.mjs'
-import { studioRequest, studioRoutes } from './agent_studio.mjs'
+import { canManageStudio, studioRequest, studioRoutes } from './agent_studio.mjs'
 import { prdRequest, prdRoutes } from './prd_targets.mjs'
 import { workflowRequest, workflowRoutes } from './workflows.mjs'
+import { solutionBundleRequest, validateBundleImport } from './solution_bundle.mjs'
 import { serveStatic, workbench, onboardingReadiness } from './workbench.mjs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -56,6 +57,9 @@ for (const [method,pattern,operationId] of studioRoutes)
   routes.push({ method,pattern,op:{ operationId,security:readers,parameters:[],internal:true,studio:true } })
 
 const employees = [{ employee: [] }]
+internal('GET',/^\/v1\/internal\/solution-bundle\/export$/,'exportBundle',employees)
+internal('POST',/^\/v1\/internal\/solution-bundle\/import$/,'importBundle',employees)
+internal('GET',/^\/v1\/internal\/solution-bundle\/logs$/,'listBundleLogs',employees)
 internal('GET',/^\/v1\/internal\/onboarding\/readiness$/,'onboardingReadiness',employees)
 for (const [method,pattern,operationId] of workflowRoutes)
   routes.push({ method,pattern,op:{ operationId,security:employees,parameters:[],internal:true,workflow:true } })
@@ -82,7 +86,8 @@ function timestamp(s) {
 
 async function input(req, op) {
   const task = taskRoutes.includes(op.operationId), room = roomWrites.includes(op.operationId)
-  const limit = task || quoteRoutes.includes(op.operationId) ? 1048576 : room ? 262144 : 32768
+  const limit = op.operationId === 'importBundle' ? 8 * 1024 * 1024 :
+    task || quoteRoutes.includes(op.operationId) ? 1048576 : room ? 262144 : 32768
   const chunks = []
   let size = 0
   for await (const part of req) {
@@ -181,6 +186,15 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const ctx = { ...auth, trace_id, body, route: op.operationId, resource: id || body?.external_id || '',
     key: req.headers['idempotency-key'], match: id && body ? req.headers['if-match'] : undefined }
+  const bundle = ['exportBundle','importBundle','listBundleLogs'].includes(ctx.route)
+  if (bundle && !canManageStudio(auth)) fail(403,'management_required')
+  // Validate the whole document before acquiring a database connection or writing a log.
+  if (ctx.route === 'importBundle') ctx.bundleImport = validateBundleImport(body)
+  if (bundle || op.studio) {
+    const hints = new URL(req.url,'http://localhost').searchParams.getAll('tenant_id')
+    if ([...hints,body?.tenant_id,body?.bundle?.tenant_id].some(t => t !== undefined && t !== auth.tenant_id))
+      fail(404,'resource_not_found')
+  }
   if (item_key !== undefined) ctx.item_key = item_key
   if (guestId) ctx.guest_id = guestId
   if (roomWrites.includes(ctx.route)) {
@@ -212,12 +226,14 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const result = await withTenantTx(pool, { tenantId, roleKind }, async client => {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
-    if (body || req.method === 'DELETE') await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
+    if (body || req.method === 'DELETE' || ctx.route === 'exportBundle')
+      await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (bundle) return solutionBundleRequest(client,ctx)
     if (ctx.route === 'onboardingReadiness') return onboardingReadiness(client,ctx)
     if (op.workflow) return workflowRequest(client,{ ...ctx,resource:id ?? '' },new URL(req.url,'http://localhost').searchParams)
     if (op.governance) return governanceRequest(client,ctx,new URL(req.url,'http://localhost').searchParams)
-    if (op.studio) return studioRequest(client,{ ...ctx,resource:id ?? '' })
+    if (op.studio) return studioRequest(client,{ ...ctx,resource:id ?? '' },adapters.cnIm)
     if (op.prd) return prdRequest(op.prd,client,{ ...ctx,item },new URL(req.url,'http://localhost').searchParams)
     if (ctx.route === 'getMappings' || ctx.route === 'putMapping') return userMappings(client,ctx)
     if (ctx.route === 'getWhiteboard' || ctx.route === 'putWhiteboard') return whiteboard(client,ctx)
