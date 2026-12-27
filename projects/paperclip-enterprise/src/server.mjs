@@ -1,3 +1,4 @@
+import { serveStatic, workbench } from './workbench.mjs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -94,6 +95,10 @@ function validInput(rule, value) {
 
 async function dispatch(req, pool, secret, trace_id, adapters) {
   const path = req.url.split('?')[0]
+  if (req.method === 'POST' && path.startsWith('/workbench/')) {
+    const body = await input(req, { internal: true, requestBody: true })
+    return workbench(req,path,pool,secret,adapters,body,callback => dispatch(callback,pool,secret,trace_id,adapters))
+  }
   if (req.method === 'GET' && path === '/healthz') {
     await input(req, {})
     await verifyRuntime(pool)
@@ -167,6 +172,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
 
 export function createService(pool, secret, adapters = mockAdapters()) {
   return createServer(async (req, res) => {
+    if (serveStatic(req,res)) return
     const trace_id = randomUUID()
     let result
     try {

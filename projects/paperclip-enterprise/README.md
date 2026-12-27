@@ -1,4 +1,4 @@
-# Paperclip 企业协作中控台 · PCX-S3
+# Paperclip 企业协作中控台 · PCX-S6
 
 Slice 1 implements the five directory and operation endpoints numbered 1–4 and 18 in the frozen [OpenAPI contract](contracts/openapi.json). Slice 2 adds room planning, confirmation, consent and room reads at endpoints 5–8 and 19. Run commands from this directory with Node.js 22 or 24.
 
@@ -22,6 +22,7 @@ node --test tests/offline.test.mjs
 npm run baseline:check
 npm run test:db
 npm run test:api
+npm run test:e2e
 ```
 
 The baseline requires `psql` on PATH and Python 3.10+ with jsonschema 4.x. It hashes the frozen files, runs the DevKit checks and executes the two frozen SQL files in a temporary database. Each Node suite creates and drops a separate database and its own test roles. The API tests use the Python validator against every OpenAPI response.
@@ -105,3 +106,22 @@ Migration `004_s3_tasks.sql` adds `pcx.task`, `pcx.task_need` and generation-spe
 - **10 · POST /v1/tasks/{taskId}/handoff** — Supply the current `claim_epoch` within the five-minute lease. All prerequisites must be handed off. The receiver needs independent read consent. The service records `grant_ref` for audit. Each successful handoff releases the dispatch slot, advances the epoch and starts a fresh lease. Cycles and a third hop are blocked. Lease renewal is outside these endpoints.
 
 Offline evidence accepts `source:document-3`, `citation:document-3#section` or an exact versioned task input such as `price-v3`. This checks reference syntax and input membership locally without fetching documents. Any uncited item leaves a draft with a failed operation. The fourth distinct evidence failure puts the task and operation in `manual` and stops automatic handoff.
+
+
+## PCX-S6 本地工作台
+
+`npm run test:e2e` 使用独立 PostgreSQL 16 测试库和系统 Chrome，可通过 `CHROME_PATH` 指定浏览器。截图保存在 `test-logs/e2e-screenshots/`。在手动创建数据库角色之前运行测试。
+
+手动演示请使用隔离的空白数据库。按上文设置管理连接和运行时口令，在移除管理连接环境变量之前执行以下命令。
+
+```sh
+PCX_TENANT=t_alpha npm run db:migrate
+PCX_TENANT=t_beta npm run db:migrate
+node scripts/prepare-demo.mjs
+unset PCX_ADMIN_DATABASE_URL PGUSER PGPASSWORD
+npm start
+```
+
+在本机打开 `http://127.0.0.1:3000/`。演示脚本预置 HR 清单、项目成员和助手，并仅在演示库中授予两个租户的应用角色写入草稿字段的权限。冻结保护和行级安全策略保持生效。演示会话允许本机用户切换授权身份，请勿用于生产库或通过反向代理对外开放。浏览器通过 `/workbench/` 取得演示身份、准备草稿和控制模拟适配器，业务请求走冻结契约中的 `/v1/` 路由。
+
+先加载、预览并发布目录。U04 确认房间邀请后，各成员使用自己的演示身份同意，最后一个席位同意后自动建房。每个业务单号都需要独立房间。U01 申请报价，U02 与 U03 签批。切换到执行服务后登记并查询回执。模拟 OA 和登记台账驻留在服务进程中，重启服务会清空外部模拟记录。

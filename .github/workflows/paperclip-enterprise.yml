@@ -75,6 +75,10 @@ jobs:
         run: |
           set -o pipefail
           npm run test:api 2>&1 | tee test-logs/api.log
+      - name: Browser E2E
+        run: |
+          set -o pipefail
+          npm run test:e2e 2>&1 | tee test-logs/e2e.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
