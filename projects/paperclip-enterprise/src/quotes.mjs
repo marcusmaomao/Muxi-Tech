@@ -4,14 +4,14 @@ import { withTenantTx } from './db/pool.mjs'
 
 const identity = q => [q.tenant_id, q.business_no, q.version_no, q.action]
 const where = '(tenant_id,business_no,version_no,action)=($1,$2,$3,$4)'
-const tag = (hash, state) => '"' + digest([hash,state]) + '"'
+export const tag = (hash, state) => '"' + digest([hash,state]) + '"'
 const version = `SELECT c.*,s.state,s.oa_request_no,s.oa_instance_ref,s.cancel_pending,
   c.expires_at<=clock_timestamp() AS expired,
   EXISTS (SELECT 1 FROM pcx.case_version n WHERE n.tenant_id=c.tenant_id AND n.business_no=c.business_no
     AND n.action=c.action AND n.version_no>c.version_no) AS superseded
   FROM pcx.case_version c JOIN pcx.approval_state s USING (tenant_id,business_no,version_no,action)`
 
-function preview(q) {
+export function preview(q) {
   const { business_no, version_no, customer_ref, recipient_ref, tax_basis, currency,
     attachment_versions, policy_version, valid_until } = q
   const price = BigInt(q.price_fen), cost = BigInt(q.cost_fen)
@@ -26,7 +26,7 @@ function preview(q) {
 }
 
 // A directory identity must also occupy a live human seat. Legacy rooms have no plan.
-async function authorized(client, q, person, role = null) {
+export async function authorized(client, q, person, role = null) {
   const result = await client.query(`SELECT 1 FROM pcx.room_member m
     JOIN pcx.room r USING (tenant_id,room_id) JOIN pcx.person p USING (tenant_id,person_id)
     LEFT JOIN pcx.room_plan rp ON rp.tenant_id=m.tenant_id AND rp.plan_id=m.room_id
@@ -44,7 +44,7 @@ async function authorized(client, q, person, role = null) {
   return result.rowCount > 0
 }
 
-async function checkRoute(client, q, finance) {
+export async function checkRoute(client, q, finance) {
   if (q.sales_id === q.applicant || !await authorized(client,q,q.sales_id,'sales_lead') ||
       (finance && (!q.finance_id || [q.applicant,q.sales_id].includes(q.finance_id) ||
         !await authorized(client,q,q.finance_id,'finance')))) fail(422, 'invalid_approvers')
@@ -211,6 +211,7 @@ async function dispatchCreates(client, tenantId, oa) {
       let sheet = await oa.findByRequestNo(q.oa_request_no)
       if (!sheet && q.state === 'SUBMITTED' && !q.superseded && !q.expired)
         sheet = await oa.createApproval(q.oa_request_no,{ packet_hash: q.packet_hash,
+          price_fen: Number(q.price_fen), cost_fen: Number(q.cost_fen),
           sales_id: q.sales_id, finance_id: q.finance_id })
       if (sheet && (sheet.request_no !== q.oa_request_no || sheet.packet_hash !== q.packet_hash ||
           !field(sheet.instance_ref))) fail(503,'oa_mismatch')

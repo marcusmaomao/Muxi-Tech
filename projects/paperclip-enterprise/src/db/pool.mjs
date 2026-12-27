@@ -35,17 +35,36 @@ export async function transaction(client, fn) {
   }
 }
 
-export async function withTenantTx(pool, { tenantId, roleKind }, fn) {
+export function withTenantTx(pool, identity, fn) {
+  return tenantSession(pool, identity, run => run(fn), false)
+}
+
+export function withLockedTenant(pool, identity, fn) {
+  return tenantSession(pool, identity, fn, true)
+}
+
+async function tenantSession(pool, { tenantId, roleKind }, fn, serialize) {
   const role = tenantRole(tenantId, roleKind)
   const client = await pool.connect()
+  const run = work => transaction(client, async () => {
+    await client.query(`SET LOCAL ROLE ${role}`)
+    await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId])
+    return work(client)
+  })
+  let discard = false
   try {
     await verifyRuntime(client)
-    return await transaction(client, async () => {
-      await client.query(`SET LOCAL ROLE ${role}`)
-      await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId])
-      return fn(client)
-    })
+    if (!serialize) return await fn(run)
+    // Keep the S1 tenant lock across the intent commit and the dispatch transaction.
+    discard = true
+    await client.query('SELECT pg_advisory_lock(709002,hashtext($1))', [tenantId])
+    try {
+      return await fn(run)
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(709002,hashtext($1))', [tenantId])
+      discard = false
+    }
   } finally {
-    client.release()
+    client.release(discard)
   }
 }
