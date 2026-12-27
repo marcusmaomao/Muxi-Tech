@@ -13,7 +13,10 @@ paths = [
   '''(^|/)e2e/''',
 ]
 
-[[allowlists]]
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
 description = "Immutable Paperclip DevKit contract test idempotencyKey placeholders, not real secrets"
 condition = "AND"
 paths = [
