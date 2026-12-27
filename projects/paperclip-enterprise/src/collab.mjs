@@ -121,3 +121,26 @@ export async function needsYou(client, { tenant_id, person_id }) {
   [tenant_id,person_id])
   return { status: 200, body: { person_id, open_questions, pending_seat_consents } }
 }
+
+export async function whiteboard(client,ctx) {
+  const [room] = await authorize(client,ctx)
+  const ids = [ctx.tenant_id,ctx.resource]
+  if (ctx.route === 'getWhiteboard') {
+    const { rows: items } = await client.query(`SELECT * FROM pcx.room_whiteboard
+      WHERE tenant_id=$1 AND room_id=$2 ORDER BY archived,updated_at DESC,item_key`,ids)
+    return { status:200, body:{ room_id:ctx.resource,items } }
+  }
+  if (room.closed_at) fail(409,'room_closed')
+  const { title,status,owner_user_id,evidence_ref,unblocks,archived = false } = ctx.body
+  if (!text(ctx.item_key) || !text(title) || !['in_progress','blocked','ready','milestone'].includes(status) ||
+      typeof archived !== 'boolean' || [owner_user_id,evidence_ref,unblocks].some(v => v != null && !text(v)))
+    fail(422,'invalid_whiteboard_item')
+  const { rows:[item] } = await client.query(`INSERT INTO pcx.room_whiteboard
+    (tenant_id,room_id,item_key,title,status,owner_user_id,evidence_ref,unblocks,archived,updated_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT (tenant_id,room_id,item_key) DO UPDATE SET title=excluded.title,status=excluded.status,
+      owner_user_id=excluded.owner_user_id,evidence_ref=excluded.evidence_ref,unblocks=excluded.unblocks,
+      archived=excluded.archived,updated_by=excluded.updated_by,updated_at=clock_timestamp() RETURNING *`,
+  [...ids,ctx.item_key,title,status,owner_user_id,evidence_ref,unblocks,archived,ctx.person_id])
+  return { status:200, body:item }
+}

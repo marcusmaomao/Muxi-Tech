@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { fail, field } from './common.mjs'
+import { hasRole } from './auth.mjs'
 import { authorize } from './collab.mjs'
 
+const isOpenId = id => typeof id === 'string' && /^ou_[A-Za-z0-9_-]+$/.test(id)
 const sorted = members => [...new Set(members)].sort()
 const ok = body => ({ status: 200, body })
 
@@ -25,6 +27,13 @@ export function createMockFeishuBridge() {
       chats.set(chat_id,{ chat_id, name, owner_id, group_scope, members: sorted([owner_id,...members]) })
       return { chat_id, members: [...chat(chat_id).members] }
     },
+    setPullMessages(id, items) { chat(id).items = structuredClone(items) },
+    pullMessages(id) {
+      return structuredClone(chat(id).items ?? [
+        { message_id:id + '-1',sender_ref:'售前',text:'报价已更新，折扣后的价格等待财务审批。' },
+        { message_id:id + '-2',sender_ref:'销售',text:'合同付款条款已确认，请核对周五交付计划。' }
+      ])
+    },
     addMembers, setChatMembers, injectDriftMembers: addMembers,
     removeMembers(id, members) { setChatMembers(id,chat(id).members.filter(m => !members.includes(m))) },
     listMembers(id) { return [...chat(id).members] },
@@ -42,15 +51,17 @@ export function createMockFeishuBridge() {
 
 export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch } = {}) {
   const base = process.env.FEISHU_API_BASE || 'https://open.feishu.cn'
-  const isOpenId = id => typeof id === 'string' && /^ou_[A-Za-z0-9_-]+$/.test(id)
   const tokens = new Set()
   async function api(path, body, bearer) {
-    const response = await fetchImpl(base + '/open-apis/' + path, {
-      method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(10000), redirect: 'error',
-      headers: { 'Content-Type': 'application/json', ...(bearer && { Authorization: 'Bearer ' + bearer }) },
-      body: JSON.stringify(body)
-    })
-    const text = await response.text()
+    let response, text
+    try {
+      response = await fetchImpl(base + '/open-apis/' + path, {
+        method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(10000), redirect: 'error',
+        headers: { 'Content-Type': 'application/json', ...(bearer && { Authorization: 'Bearer ' + bearer }) },
+        body: JSON.stringify(body)
+      })
+      text = await response.text()
+    } catch { throw new Error('Feishu request failed') }
     let result
     try { result = JSON.parse(text) } catch {
       if (response.ok) throw new Error('Invalid Feishu response')
@@ -81,6 +92,12 @@ export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch } =
   }
   const membersPath = id => 'chats/' + encodeURIComponent(id) + '/members?member_id_type=open_id'
   return {
+    live: true,
+    async pullMessages(id) {
+      const data = await im('messages?container_id_type=chat&container_id=' + encodeURIComponent(id) + '&page_size=20')
+      if (!Array.isArray(data?.items)) throw new Error('Invalid Feishu response')
+      return data.items
+    },
     async createChat({ name, owner_id, members, group_scope }) {
       const owner = isOpenId(owner_id) ? owner_id : process.env.FEISHU_OWNER_OPEN_ID
       const users = members.filter(id => isOpenId(id) && id !== owner)
@@ -90,7 +107,10 @@ export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch } =
       const { chat_id } = await im('chats?user_id_type=open_id',body)
       return { chat_id }
     },
-    addMembers: (id, members) => im(membersPath(id),{ id_list: members }),
+    async addMembers(id, members) {
+      const id_list = members.filter(isOpenId)
+      if (id_list.length) await im(membersPath(id),{ id_list })
+    },
     async listMembers(id) {
       const members = []
       let page = ''
@@ -116,11 +136,18 @@ export function groupScope(scope = 'internal') {
 // The tenant write lock also serializes retries, membership checks and sends.
 export async function syncBridge(client, feishu, room, members, scope, existing, repair = true) {
   const { tenant_id, room_id, owner_id, business_no } = room
-  const expected = sorted([owner_id,...members])
+  let expected = sorted([owner_id,...members]), chatOwner = owner_id
+  if (feishu.live) {
+    const { rows } = await client.query(`SELECT user_id,feishu_open_id FROM pcx.feishu_user_mapping
+      WHERE tenant_id=$1 AND user_id=ANY($2::text[])`,[tenant_id,expected])
+    const mappings = new Map(rows.map(r => [r.user_id,r.feishu_open_id]))
+    chatOwner = mappings.get(owner_id) ?? (isOpenId(owner_id) ? owner_id : process.env.FEISHU_OWNER_OPEN_ID)
+    expected = sorted([chatOwner,...members.map(id => mappings.get(id) ?? id)].filter(isOpenId))
+  }
   let chat = existing?.chat_id ?? null, observed = [], error = null, status = 'failed'
   if (!chat) {
     try {
-      const created = await feishu.createChat({ name: business_no, owner_id, members: expected, group_scope: scope })
+      const created = await feishu.createChat({ name: business_no, owner_id:chatOwner, members: expected, group_scope: scope })
       if (!field(created.chat_id)) throw new Error('Missing Feishu chat ID')
       chat = created.chat_id
     } catch (err) {
@@ -278,6 +305,7 @@ export async function bridgeRequest(client, ctx, feishu) {
     return ok(retry ? updated : { ...updated, drifted: unexpected_members.length > 0, unexpected_members })
   }
   if (!bridge) fail(404,'bridge_not_found')
+  if (route === 'pullFeishuBridge') return pullMessages(client,feishu,bridge)
   if (inbound) return ingest(client,bridge,body)
   if (route === 'outboundFeishuBridge') return outbound(client,feishu,bridge,body)
   if (route !== 'approveGuest') fail(404,'route_not_found')
@@ -288,4 +316,84 @@ export async function bridgeRequest(client, ctx, feishu) {
   [tenant_id,room_id,ctx.guest_id,action === 'approve' ? 'approved' : 'blocked',ctx.person_id])
   if (!guest) fail(404,'guest_not_found')
   return ok(guest)
+}
+
+export async function userMappings(client,ctx) {
+  const { tenant_id,person_id } = ctx
+  if (ctx.route === 'getMappings') {
+    const { rows:mappings } = await client.query(
+      'SELECT * FROM pcx.feishu_user_mapping WHERE tenant_id=$1 ORDER BY user_id',[tenant_id])
+    return ok({ mappings })
+  }
+  if (!hasRole(ctx,'directory_admin','directory_approver','tenant_admin','room_owner')) {
+    const owned = await client.query(`SELECT 1 FROM pcx.room r JOIN pcx.room_plan p
+      ON p.tenant_id=r.tenant_id AND p.plan_id=r.room_id JOIN pcx.project_member m
+      ON m.tenant_id=r.tenant_id AND m.project_ref=p.project_ref AND m.person_id=r.owner_id
+      WHERE r.tenant_id=$1 AND r.owner_id=$2 AND r.closed_at IS NULL AND m.active LIMIT 1`,[tenant_id,person_id])
+    if (!owned.rowCount) fail(403,'forbidden')
+  }
+  const { user_id,feishu_open_id,display_name } = ctx.body
+  if (!field(user_id) || /\s/.test(user_id) || (display_name != null && !field(display_name)))
+    fail(400,'invalid_mapping')
+  if (!isOpenId(feishu_open_id)) fail(400,'invalid_feishu_open_id')
+  try {
+    const { rows:[mapping] } = await client.query(`INSERT INTO pcx.feishu_user_mapping
+      (tenant_id,user_id,feishu_open_id,display_name,updated_by) VALUES ($1,$2,$3,$4,$5)
+      ON CONFLICT (tenant_id,user_id) DO UPDATE SET feishu_open_id=excluded.feishu_open_id,
+        display_name=excluded.display_name,updated_by=excluded.updated_by,updated_at=clock_timestamp() RETURNING *`,
+    [tenant_id,user_id,feishu_open_id,display_name,person_id])
+    return ok(mapping)
+  } catch (err) {
+    if (err.code === '23505') fail(409,'feishu_open_id_in_use')
+    throw err
+  }
+}
+
+function pulledText(item) {
+  const content = item.body?.content ?? item.text ?? item.content ?? item.body
+  if (typeof content !== 'string') return ''
+  try {
+    const parsed = JSON.parse(content)
+    if (typeof parsed?.text === 'string') return parsed.text
+    if (typeof parsed === 'string') return parsed
+  } catch { /* Plain text is also accepted. */ }
+  return content
+}
+
+async function quoteWatch(client,tenant,room) {
+  const { rows } = await client.query(`SELECT message_id,sender_ref,body,created_at FROM pcx.room_message
+    WHERE tenant_id=$1 AND room_id=$2 AND source_channel='feishu_internal'
+    ORDER BY created_at DESC,message_id LIMIT 100`,[tenant,room])
+  const items = []
+  for (const { body,...message } of rows) {
+    const matches = body.toLowerCase().match(/报价|价格|交付|审批|合同|毛利|折扣|付款|quote|price|delivery|approval|contract/g)
+    if (matches) items.push({ ...message,excerpt:[...body].slice(0,160).join(''),matched_keywords:sorted(matches) })
+  }
+  return { matched_count:items.length,keywords:sorted(items.flatMap(i => i.matched_keywords)),items,read_only:true }
+}
+
+async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scope }) {
+  if (!chat_id) fail(409,'bridge_not_synced')
+  if (group_scope !== 'internal') fail(403,'internal_group_required')
+  let items
+  try { items = await feishu.pullMessages(chat_id) }
+  catch (err) { fail(502,'feishu_pull_failed',feishu.live ? err.message : 'Feishu pull failed') }
+  let inserted_count = 0, pulled_count = 0
+  for (const item of items) {
+    if (!item || item.deleted || (item.msg_type && item.msg_type !== 'text')) continue
+    const id = item.message_id, sender = item.sender?.id ?? item.sender_ref ?? item.sender_open_id ?? item.sender_id
+    const body = pulledText(item)
+    if (!field(id) || !field(sender) || !body.trim() || body.includes('\0') || !body.isWellFormed()) continue
+    const time = item.create_time ? new Date(Number(item.create_time)) : null
+    const result = await client.query(`INSERT INTO pcx.room_message
+      (tenant_id,room_id,message_id,external_event_id,kind,source_channel,sender_type,sender_ref,body,meta,created_at)
+      VALUES ($1,$2,$3,$4,'discussion','feishu_internal','human',$5,$6,$7,coalesce($8::timestamptz,clock_timestamp()))
+      ON CONFLICT (tenant_id,external_event_id) WHERE external_event_id IS NOT NULL DO NOTHING`,
+    [tenant_id,room_id,randomUUID(),id,sender,body,{ source:'feishu_inbound',pulled:true,feishu_message_id:id },
+      Number.isFinite(time?.getTime()) ? time : null])
+    pulled_count++
+    inserted_count += result.rowCount
+  }
+  return ok({ room_id,chat_id,pulled_count,inserted_count,deduplicated_count:pulled_count-inserted_count,
+    quote_watch_summary:await quoteWatch(client,tenant_id,room_id) })
 }

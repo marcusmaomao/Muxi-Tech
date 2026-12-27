@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { sample, invalid } from './sample.mjs'
 import { preflight } from '../src/preflight.mjs'
 import { authenticate, issueTestToken } from '../src/auth.mjs'
-import { createMockFeishuBridge } from '../src/feishu_bridge.mjs'
+import { createMockFeishuBridge, createLiveFeishuBridge, syncBridge } from '../src/feishu_bridge.mjs'
 import { mockAdapters } from '../src/adapters.mjs'
 
 const check = (data, day = '2026-12-26') =>
@@ -88,4 +88,64 @@ test('mock Feishu failures are single-use and snapshots cannot change membership
   payload.text = 'changed'
   feishu.getOutbox()[0].payload.text = 'changed'
   assert.equal(feishu.getOutbox()[0].payload.text,'hi')
+})
+
+test('R5 assets stay local and migration is registered', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const read = path => readFile(new URL('../' + path,import.meta.url),'utf8')
+  for (const path of ['public/index.html','public/assets/app.js','public/assets/style.css'])
+    assert.doesNotMatch(await read(path),/innerHTML|https?:\/\//i)
+  const migration = 'migrations/009_r5_open_id_and_whiteboard'
+  assert.match(await read(migration + '.sql'),/FORCE ROW LEVEL SECURITY/)
+  assert.ok((await read('src/db/migrate.mjs')).includes(migration))
+})
+
+test('R5 mock pulls are stable and an explicit empty queue suppresses samples', async () => {
+  const adapter = createMockFeishuBridge()
+  const { chat_id } = await adapter.createChat({ owner_id:'a',members:[] })
+  const sample = await adapter.pullMessages(chat_id)
+  assert.match(JSON.stringify(sample),/报价/)
+  assert.deepEqual(await adapter.pullMessages(chat_id),sample)
+  adapter.setPullMessages(chat_id,[])
+  assert.deepEqual(await adapter.pullMessages(chat_id),[])
+})
+
+test('R5 live adapter maps invitations, repairs only open IDs and sanitizes pull failures', async t => {
+  for (const name of ['FEISHU_APP_ID','FEISHU_APP_SECRET']) {
+    const previous = process.env[name]
+    t.after(() => {
+      if (previous === undefined) delete process.env[name]
+      else process.env[name] = previous
+    })
+  }
+  process.env.FEISHU_APP_ID = 'demo'
+  process.env.FEISHU_APP_SECRET = 'demo-sec'
+  const calls = [], states = []
+  let repaired = false
+  const live = createLiveFeishuBridge({ fetch:async (url,{ method,body,headers }) => {
+    if (url.includes('/auth/')) return Response.json({ code:0,tenant_access_token:'demo-tok' })
+    calls.push({ url,method,body:body && JSON.parse(body),auth:headers.Authorization })
+    if (url.includes('/messages?')) return Response.json({ code:7,msg:'denied demo-sec demo-tok' },{ status:400 })
+    if (url.includes('/chats?')) return Response.json({ code:0,data:{ chat_id:'oc_a' } })
+    if (method === 'POST') repaired = true
+    const items = (repaired ? ['ou_a','ou_b'] : ['ou_a']).map(member_id => ({ member_id }))
+    return Response.json({ code:0,data:{ items } })
+  } })
+  const client = { async query(sql,params) {
+    if (sql.includes('feishu_user_mapping')) return { rows:[
+      { user_id:'U01',feishu_open_id:'ou_a' },{ user_id:'U02',feishu_open_id:'ou_b' }
+    ] }
+    assert.match(sql,/INSERT INTO pcx.feishu_group_bridge/)
+    states.push([params[5],params[8]])
+    return { rows:[{}] }
+  } }
+  await syncBridge(client,live,{ tenant_id:'t',room_id:'r',owner_id:'U01',business_no:'Q' },
+    ['U02','worker-1'],'internal')
+  assert.deepEqual(states,[['oc_a','unsynced'],['oc_a','synced']])
+  assert.deepEqual(calls[0].body,{ name:'Q',external:false,owner_id:'ou_a',user_id_list:['ou_b'] })
+  assert.deepEqual(calls[2].body,{ id_list:['ou_b'] })
+  await assert.rejects(live.pullMessages('oc_a'),{ message:'Feishu HTTP 400 (code=7): denied [redacted] [redacted]' })
+  assert.equal(calls.at(-1).method,'GET')
+  assert.equal(calls.at(-1).auth,'Bearer demo-tok')
+  assert.ok(calls.at(-1).url.endsWith('/im/v1/messages?container_id_type=chat&container_id=oc_a&page_size=20'))
 })

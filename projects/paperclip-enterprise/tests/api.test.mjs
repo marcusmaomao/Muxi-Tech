@@ -54,8 +54,8 @@ for name,body in responses:
 `], { input: JSON.stringify([spec.components.schemas, responses]) })
 })
 
-async function request(path, status, { caller = owner, body, key = `request-${++sequence}`, etag, hmacVal, scope } = {}) {
-  const method = body === undefined ? 'GET' : 'POST'
+async function request(path, status, { caller = owner, body, key = `request-${++sequence}`, etag, hmacVal, scope,
+  method = body === undefined ? 'GET' : 'POST' } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (caller) headers.Authorization = 'Bearer ' + caller
   if (key && body) headers['Idempotency-Key'] = key
@@ -505,6 +505,114 @@ describe('private quote rooms', () => {
       assert.equal(synced.last_error,null)
     })
 
+    const mappings = '/v1/internal/feishu/user-mappings'
+    const put = (path,caller,body,status = 200) => request(path,status,{ caller,body,method:'PUT' })
+    const guest = issueTestToken({ kind:'external_guest',tenant_id:'t_alpha',guest_id:'g' },secret)
+
+    test('R5 mapping roles, internal pulls and shared progress respect tenant and room access', async () => {
+      const { value } = await ready('Q-r5','internal')
+      const room = '/v1/internal/rooms/' + value.room_ref
+      const board = room + '/whiteboard', item = board + '/price'
+      const bridge = room + '/feishu-bridge', pull = bridge + '/pull-messages'
+      const member = employee('lead','t_alpha',[]), seller = employee('seller','t_alpha',[])
+      const mapping = { user_id:'lead',feishu_open_id:'ou_l' }
+      for (const caller of [worker,guest]) await request(mappings,403,{ caller })
+      for (const caller of [member,worker,guest]) await put(mappings,caller,mapping,403)
+      await put(mappings,reviewer,{ ...mapping,user_id:' ' },400)
+      await put(mappings,reviewer,{ ...mapping,feishu_open_id:'lead' },400)
+      await put(mappings,reviewer,mapping)
+      await put(mappings,seller,{ ...mapping,display_name:'Lead' })
+      assert.equal((await read(mappings,member)).value.mappings.find(m => m.user_id === 'lead').updated_by,'seller')
+      assert.deepEqual((await read(mappings,beta)).value.mappings,[])
+      assert.equal((await put(mappings,reviewer,{ ...mapping,user_id:'fin' },409)).value.code,'feishu_open_id_in_use')
+
+      const body = { title:'报价',status:'blocked',evidence_ref:'q',unblocks:'合同' }
+      for (const [caller,status] of [[worker,403],[guest,403],[outsider,403],[beta,404]]) {
+        await request(board,status,{ caller })
+        await put(item,caller,body,status)
+        await request(pull,status,{ caller,body:{} })
+      }
+      await put(item,a,body,403)
+      await request(pull,403,{ caller:a,body:{} })
+      for (const invalid of [{ title:' ' },{ status:'other' },{ archived:1 }])
+        await put(item,member,{ ...body,...invalid },422)
+      await put(board + '/%20',member,body,422)
+      const first = (await put(item,seller,body)).value
+      const updated = (await put(item,member,{ ...body,status:'ready',archived:true })).value
+      assert.equal(first.id,updated.id)
+      assert.equal(updated.updated_by,'lead')
+      assert.equal(updated.status,'ready')
+      assert.equal(updated.archived,true)
+      assert.deepEqual((await read(board)).value.items,[updated])
+
+      const { chat_id } = (await read(bridge,member)).value.bridge
+      adapters.feishu.setPullMessages(chat_id,[
+        { message_id:'m5',sender_ref:'ou_l',text:'@机器人 报价 Price delivery APPROVAL' },
+        { message_id:'m6',sender_ref:'ou_l',text:'收到' }
+      ])
+      const effects = async () => ({ ...await counts(),sent:adapters.feishu.getOutbox().length,
+        outbox:(await db.admin.query('SELECT count(*) FROM pcx.feishu_outbox')).rows[0].count })
+      const before = await effects()
+      for (const inserted of [2,0]) {
+        const { value:r } = await request(pull,200,{ caller:member,body:{} })
+        assert.equal(r.pulled_count,2)
+        assert.equal(r.inserted_count,inserted)
+        assert.equal(r.deduplicated_count,2-inserted)
+        assert.equal(r.quote_watch_summary.read_only,true)
+        assert.equal(r.quote_watch_summary.matched_count,1)
+        assert.deepEqual(r.quote_watch_summary.items[0].matched_keywords,['approval','delivery','price','报价'])
+      }
+      assert.deepEqual(await effects(),before)
+      const messages = (await read(timeline(value.room_ref))).value.messages
+      assert.equal(messages.length,2)
+      assert.ok(messages.every(m => m.kind === 'discussion' && m.source_channel === 'feishu_internal' &&
+        m.sender_type === 'human' && m.meta.pulled && m.meta.source === 'feishu_inbound'))
+    })
+
+    test('R5 live invitation, repair, comparison and read-only message fetch use Feishu IDs', async t => {
+      for (const user_id of ['seller','lead','fin','tech'])
+        await put(mappings,reviewer,{ user_id,feishu_open_id:'ou_' + user_id })
+      let created,added,failed = false
+      const feishu = liveBridge(t,(url,{ method,body,headers }) => {
+        assert.equal(headers.Authorization,'Bearer demo-tok')
+        if (url.includes('/messages?')) {
+          assert.equal(method,'GET')
+          assert.ok(url.endsWith('/im/v1/messages?container_id_type=chat&container_id=oc_5&page_size=20'))
+          if (failed) return Response.json({ code:7,msg:'denied demo-tok demo-sec' },{ status:400 })
+          return Response.json({ code:0,data:{ items:[
+            { message_id:'om_5',sender:{ id:'ou_fin' },body:{ content:JSON.stringify({ text:'报价审批' }) },create_time:'1700000000000' },
+            { message_id:'om_6',sender:{ id:'ou_fin' },body:{ content:'合同' } }
+          ] } })
+        }
+        if (url.includes('/chats?')) {
+          created = JSON.parse(body)
+          return Response.json({ code:0,data:{ chat_id:'oc_5' } })
+        }
+        if (method === 'POST') added = JSON.parse(body).id_list
+        const items = ['ou_seller','ou_lead','ou_fin',...(added || [])].map(member_id => ({ member_id }))
+        return Response.json({ code:0,data:{ items } })
+      })
+      const previous = adapters.feishu
+      adapters.feishu = feishu
+      t.after(() => { adapters.feishu = previous })
+      const { value } = await ready('Q-live5','internal')
+      const path = '/v1/internal/rooms/' + value.room_ref + '/feishu-bridge'
+      assert.equal(created.owner_id,'ou_seller')
+      assert.deepEqual(created.user_id_list,['ou_fin','ou_lead','ou_tech'])
+      assert.deepEqual(added,['ou_tech'])
+      const post = (action,status) => request(path + '/' + action,status,{ caller:applicant,body:{} })
+      const sync = (await post('reconcile',200)).value
+      assert.equal(sync.sync_status,'synced')
+      assert.deepEqual(sync.expected_members,sync.observed_members)
+      const summary = (await post('pull-messages',200)).value.quote_watch_summary
+      assert.equal(summary.matched_count,2)
+      assert.ok(summary.items.some(i => i.excerpt === '报价审批' && Date.parse(i.created_at) === 1700000000000))
+      failed = true
+      const error = await post('pull-messages',502)
+      assert.match(error.value.reason,/code=7.*denied/)
+      assert.doesNotMatch(error.text,/demo-tok|demo-sec/)
+    })
+
     test('R3 failed creation preserves the room, retry syncs and drift blocks delivery', async () => {
       adapters.feishu.failNextCreateChat('offline')
       const { value } = await ready('Q-bridge','internal')
@@ -517,6 +625,7 @@ describe('private quote rooms', () => {
       assert.equal(bridge.sync_status,'failed')
       assert.equal(bridge.last_error,'offline')
       assert.equal(bridge.chat_id,null)
+      assert.equal((await post('pull-messages',409)).code,'bridge_not_synced')
       assert.equal(bridge.push_paused,true)
       await request(path,403,{ caller:outsider })
       await request(path,404,{ caller:beta })
@@ -579,6 +688,7 @@ describe('private quote rooms', () => {
         caller:worker,body:{ room_id,external_event_id,sender_open_id:'guest',is_external_guest:true,
           sender_name:'G',company_label:'co',text:'@机器人 同意' }
       })).value
+      await request(path + '/feishu-bridge/pull-messages',403,{ caller:applicant,body:{} })
       const first = await event('g1',202)
       assert.equal(first.status,'pending_first_post')
       assert.equal(first.guest.post_count,1)
@@ -633,6 +743,8 @@ describe('private quote rooms', () => {
     test('R2 discussion is inert, ordered, threaded and deduplicated within a room', async () => {
       const { value, decide } = await ready('Q-chat')
       const path = timeline(value.room_ref)
+      assert.equal((await request(path.replace('/messages','/feishu-bridge/pull-messages'),404,
+        { caller:applicant,body:{} })).value.code,'bridge_not_found')
       const before = await counts()
       const body = { body: '@tech 同意 / 可以 / 批了 / 帮我执行 @a.b-c @tech', client_msg_id: 'm',
         mentions: ['lead','lead','tech'], source_channel: 'feishu_internal', meta: { n: 1 } }

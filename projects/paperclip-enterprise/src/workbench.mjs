@@ -128,7 +128,7 @@ export async function workbench(req,path,pool,secret,adapters,body,dispatch) {
     const enabled = await c.query(`SELECT 1 FROM pcx.person WHERE person_id=$1 AND active
       AND has_column_privilege(current_user,'pcx.quote_draft','price_fen','INSERT')`,[auth.person_id])
     if (!enabled.rowCount) fail(403,'demo_setup_required')
-    const { rows } = await c.query(`SELECT r.room_id,r.business_no,r.owner_id,p.project_ref,b.chat_id,b.expected_members
+    const { rows } = await c.query(`SELECT r.room_id,r.business_no,r.owner_id,p.project_ref,b.chat_id,b.sync_status,b.expected_members
       FROM pcx.room r JOIN pcx.room_plan p ON p.tenant_id=r.tenant_id AND p.plan_id=r.room_id
       LEFT JOIN pcx.feishu_group_bridge b ON b.tenant_id=r.tenant_id AND b.room_id=r.room_id
       WHERE r.tenant_id=$1 AND r.closed_at IS NULL ORDER BY p.created_at DESC`,[auth.tenant_id])

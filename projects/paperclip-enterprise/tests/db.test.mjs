@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -283,5 +283,40 @@ test('R3 bridge migration replays and forces tenant boundaries on every bridge t
     },role)
     await assert.rejects(db.tx('t_alpha',c => c.query('INSERT INTO pcx.' + table + values,
       [role === 'audit' ? 't_alpha' : 't_beta','other']),role),{ code:'42501' })
+  }
+})
+
+test('R5 replay, forced tenant boundaries and read-only jobs', async () => {
+  await db.admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='009_r5_open_id_and_whiteboard'")
+  await migrate(db.admin)
+  await migrate(db.admin)
+  const tables = ['feishu_user_mapping','room_whiteboard']
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[tables])).rowCount,2)
+  for (const t of tenants) {
+    await db.tx(t,c => c.query("INSERT INTO pcx.person VALUES ($1,'r5','local','r5')",[t]))
+    await db.tx(t,async c => {
+      await c.query("INSERT INTO pcx.room VALUES ($1,'r5','r5','r5')",[t])
+      await c.query("INSERT INTO pcx.feishu_user_mapping VALUES ($1,'r5','ou_a')",[t])
+      await c.query(`INSERT INTO pcx.room_whiteboard (tenant_id,room_id,item_key,title,status,updated_by)
+        VALUES ($1,'r5','a','A','ready','r5')`,[t])
+    },'app')
+  }
+  for (const table of tables) {
+    const read = 'SELECT tenant_id FROM pcx.' + table
+    for (const role of ['app','job','audit']) await db.tx('t_alpha',async c => {
+      assert.deepEqual((await c.query(read)).rows,[{ tenant_id:'t_alpha' }])
+      await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+      assert.equal((await c.query(read)).rowCount,0)
+    },role)
+    const denied = (role,sql) => assert.rejects(db.tx('t_alpha',c => c.query(sql),role),{ code:'42501' })
+    await denied('dir',read)
+    await denied('app','DELETE FROM pcx.' + table)
+    await denied('app',"UPDATE pcx." + table + " SET tenant_id='t_beta'")
+    for (const role of ['job','audit']) {
+      await denied(role,'INSERT INTO pcx.' + table + ' DEFAULT VALUES')
+      await denied(role,'UPDATE pcx.' + table + ' SET updated_by=NULL')
+      await denied(role,'DELETE FROM pcx.' + table)
+    }
   }
 })
