@@ -161,3 +161,33 @@ export async function workbench(req,path,pool,secret,adapters,body,dispatch) {
   if (path === '/workbench/oa') return drill(pool,auth,body,adapters.oa,secret,dispatch)
   fail(404,'route_not_found')
 }
+
+const checks = [
+  ['directory','组织目录与成员','directory','加载示例目录，预览差异后请复核人发布。','前往组织目录'],
+  ['room','协作房间','room','提议一个房间，确认席位后邀请成员加入。','前往建房规划'],
+  ['agent','企业智能助手','agents','创建一位助手，或使用行业模板创建演示助手。','前往助手管理'],
+  ['connector','统一连接器','connectors','添加模拟通道并测试连接状态。','前往统一连接器'],
+  ['data_boundary','数据边界策略','data-boundaries','为技能或通道设置密级上限，试算后保存策略。','设置数据边界'],
+  ['workflow','业务流程编排','workflows','选择下方的行业模板，一键创建演示流程。','选择行业模板']
+]
+
+export function readinessScore(counts) {
+  const items = checks.map(([key,label,action_view,fix_hint,action_label]) => {
+    const count = counts[key], ready = count > 0
+    return { key,label,ready,count,status_text:ready ? '已就绪' : '待配置',fix_hint,action_view,action_label }
+  })
+  const ready_count = items.filter(item => item.ready).length
+  return { ready_count,total_count:items.length,score_percent:Math.round(100 * ready_count / items.length),items,
+    simulation_notice:'流程仅做受控模拟，不执行主机命令，也不会向外部通道发送消息。' }
+}
+
+export async function onboardingReadiness(c, { tenant_id }) {
+  const { rows:[counts] } = await c.query(`SELECT
+    (SELECT count(*)::int FROM pcx.person WHERE tenant_id=$1) AS directory,
+    (SELECT count(*)::int FROM pcx.room WHERE tenant_id=$1) AS room,
+    (SELECT count(*)::int FROM pcx.enterprise_agent WHERE tenant_id=$1) AS agent,
+    (SELECT count(*)::int FROM pcx.channel_connector WHERE tenant_id=$1) AS connector,
+    (SELECT count(*)::int FROM pcx.data_boundary_policy WHERE tenant_id=$1) AS data_boundary,
+    (SELECT count(*)::int FROM pcx.business_workflow WHERE tenant_id=$1) AS workflow`,[tenant_id])
+  return ok(readinessScore(counts))
+}

@@ -26,6 +26,7 @@
     <button id="nav-collab">房间协作</button>
     <button id="nav-agents">Agents 管理</button>
     <button id="nav-connectors">统一连接器</button>
+    <button id="nav-workflows" data-nav="workflows">流程编排</button>
     <div id="room-navigation">
       <small>项目与房间</small>
       <input type="search" id="room-search" data-testid="room-search" aria-label="搜索房间" placeholder="搜索项目或房间">
@@ -114,6 +115,32 @@
       </details>
       <div id="connector-grid"></div>
       <pre id="dispatch-preview"></pre>
+    </section>
+    <section id="view-workflows" hidden>
+      <div class="row workflow-heading">
+        <h1>流程编排</h1>
+        <span id="workflow-notice"></span>
+      </div>
+      <div id="workflow-content" hidden>
+        <div id="workflow-readiness" class="studio-editor">
+          <div class="row">
+            <strong>上手就绪检查</strong>
+            <progress id="workflow-progress" class="grow" max="6" value="0" aria-label="已就绪项目"></progress>
+            <span id="workflow-ready-count"></span>
+          </div>
+          <div id="workflow-checks"></div>
+        </div>
+        <h2>行业模板</h2>
+        <div id="workflow-templates"></div>
+        <div class="row workflow-toolbar">
+          <h2>SOP 流程</h2>
+          <select id="workflow-select" aria-label="已初始化的流程"></select>
+          <span id="workflow-run-state" class="grow" aria-live="polite"></span>
+          <button id="workflow-checkpoint" hidden>查看人工确认点 →</button>
+          <button id="workflow-run" class="primary" disabled>运行流程</button>
+        </div>
+        <ol id="workflow-pipeline" aria-label="流程节点"></ol>
+      </div>
     </section>
     <section id="data-boundaries" hidden>
       <div class="row"><h1>数据边界</h1><div id="level-key"></div></div>
