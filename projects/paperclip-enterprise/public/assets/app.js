@@ -12,7 +12,7 @@ for (const node of document.querySelectorAll('[id]')) node.dataset.testid = node
 const form = document.querySelector('form')
 form.onsubmit = e => e.preventDefault()
 for (const button of form.querySelectorAll('button')) button.type = 'button'
-const panels = ['collab','agents','connectors','directory','room','tasks','quote','register','audit']
+const panels = ['collab','agents','connectors','directory','room','tasks','quote','register','audit','data-boundaries','checkpoints']
 const rightPanels = { execution:'execution-panel',permissions:'room-info',whiteboard:'whiteboard-panel',feishu:'feishu-panel',receipts:'receipts-panel' }
 function rightTab(name) {
   for (const [key,panel] of Object.entries(rightPanels)) {
@@ -22,7 +22,7 @@ function rightTab(name) {
 }
 for (const key of Object.keys(rightPanels)) $('right-tab-' + key).onclick = () => rightTab(key)
 function tab(name) {
-  document.querySelector('main').classList.toggle('studio',['agents','connectors'].includes(name))
+  document.querySelector('main').classList.toggle('studio',['agents','connectors','data-boundaries','checkpoints'].includes(name))
   rightTab(name === 'collab' ? 'permissions' : 'receipts')
   for (const item of panels) {
     $(['audit','register'].includes(item) ? item + '-panel' : item).hidden = item !== name
@@ -67,7 +67,10 @@ async function perform(label, work) {
     message = [lastStatus,label,detail].filter(Boolean).join(' · ')
     $('status').dataset.error = 'false'
   } catch (error) {
-    const hint = ['draft_changed','snapshot_changed','already_frozen'].includes(error.code) ? reapprove() : ''
+    const hint = ['draft_changed','snapshot_changed','already_frozen'].includes(error.code) ? reapprove() :
+      ({ SELF_APPROVAL_FORBIDDEN:'申请人不能自批，请另一位审批人处理',AGENT_APPROVAL_FORBIDDEN:'请切换到真人审批人',
+        DATA_BOUNDARY_BLOCKED:'出站内容超过策略上限，已阻断',secret_field_forbidden:'请移除凭据与密钥字段',
+        MCP_TOOL_FORBIDDEN:'请先将该工具加入白名单' })[error.code]
     message = [lastStatus || '请求失败',error.message,hint].filter(Boolean).join(' · ')
     $('status').dataset.error = 'true'
     if (!error.code) console.error(error)
@@ -136,6 +139,7 @@ function switchSession() {
     if (tenant !== value('tenant')) reset()
     for (const name of ['agent-summary','agent-tree','agent-list','agent-parent','connector-summary','connector-grid','dispatch-preview'])
       $(name).replaceChildren()
+    clearGovernance()
     $('agent-editor').disabled = $('connector-editor').disabled = true
     tenant = value('tenant')
     $('compose').value = $('room-search').value = ''
@@ -147,6 +151,8 @@ function switchSession() {
     show('actor',employee() ? actor + ' · 禁止登记' : 'worker-1 · 受控登记与对账')
     await refreshRooms()
     for (const view of ['agents','connectors']) if (!$(view).hidden) await loadStudio(view)
+    if (!$('data-boundaries').hidden) await loadBoundaries()
+    if (!$('checkpoints').hidden) await loadCheckpoints()
     return tenant + ' / ' + actor
   })
 }
@@ -483,7 +489,14 @@ function renderInbox(inbox) {
   const name = available.find(r => r.room_id === latest?.room_id)?.business_no
   show('attention',latest ? '需要你处理 · ' + questions.length + '　' + (name || latest.room_id) + '　' + latest.prompt : '')
   $('attention').onclick = () => perform('查看提问',() => focusQuestion(latest))
-  const count = questions.length + inbox.pending_seat_consents.length
+  const count = inbox.total
+  if (inbox.checkpoints.length) {
+    const label = '人工确认点 · ' + inbox.checkpoints.length + ' 项待处理'
+    $('attention').hidden = false
+    show('attention','需要你处理 · ' + count + '　' + label + '　查看待确认事项 →')
+    $('attention').onclick = () => perform('查看人工确认点',() => openCheckpoints('pending'))
+    $('needs-you').append(control(label,'inbox-checkpoints',() => openCheckpoints('pending')))
+  }
   show('inbox-count',count)
   if (!count) show('needs-you','暂无待办')
   for (const q of questions) $('needs-you').append(control(q.prompt,'inbox-question',() => focusQuestion(q)))
@@ -899,7 +912,7 @@ bind('tool-create',() => changeExecution(executionPath('tool-grants'),{ tool_nam
   action_scope:value('tool-scope'),target_principal:value('tool-principal') }))
 
 
-const channelNames = { dingtalk:'钉钉',feishu:'飞书',wecom:'企业微信',paperclip:'Paperclip',oa:'OA',ledger:'台账',cli_bridge:'CLI 桥接' }
+const channelNames = { dingtalk:'钉钉',feishu:'飞书',wecom:'企业微信',paperclip:'Paperclip',oa:'OA',ledger:'台账',cli_bridge:'CLI 桥接',mcp:'MCP 连接器' }
 const agentStates = { active:'运行中',paused:'已暂停',terminated:'已停用' }
 const healthLabels = { mock_ready:'模拟就绪',connected:'已连接',disconnected:'未连接',degraded:'降级' }
 const studioPath = view => '/v1/internal/' + view
@@ -929,7 +942,7 @@ function renderAgents({ agents,org_tree,summary,can_manage }) {
   $('agent-editor').disabled = !can_manage
   show('agent-summary',summary.active + ' / ' + summary.total + ' 运行中　月预算 ' + budgetLabel(summary.total_monthly_budget_fen))
   const names = new Map(agents.map(a => [a.agent_id,a.display_name]))
-  $('agent-parent').replaceChildren(new Option('无 · 顶层',''),...agents.map(a => new Option(a.display_name,a.agent_id)))
+  $('agent-parent').replaceChildren(option('无 · 顶层',''),...agents.map(a => option(a.display_name,a.agent_id)))
   show('agent-list',agents.length ? '' : '尚未创建 Agent')
   function branch(nodes) {
     const list = element('ul','')
@@ -989,8 +1002,9 @@ function renderConnectors({ connectors,supported_types,can_manage }) {
   $('connector-editor').disabled = !can_manage
   show('connector-summary',connectors.length + ' 个已登记 · ' + supported_types.length + ' 种接入渠道')
   const select = $('connector-type'), previous = select.value
-  select.replaceChildren(...supported_types.map(type => new Option(channelNames[type],type)))
+  select.replaceChildren(...supported_types.map(type => option(channelNames[type],type)))
   if (previous) select.value = previous
+  select.onchange()
   $('connector-grid').replaceChildren()
   for (const type of supported_types) {
     const registered = connectors.filter(c => c.connector_type === type)
@@ -1005,15 +1019,16 @@ function renderConnectors({ connectors,supported_types,can_manage }) {
       const actions = element('div','')
       actions.className = 'row'
       if (c) {
+        if (type === 'mcp') renderMcp(card,c)
         if (c.last_checked_at) card.append(element('small','最近测试 ' + new Date(c.last_checked_at).toLocaleString()))
         const path = '/' + c.connector_id
         actions.append(control('连通性测试','connector-test-' + c.connector_key,async () => {
           const result = await studioChange('connectors',path + '/test',{})
           return channelNames[type] + ' · ' + healthLabels[result.health_status]
         }))
-        if (!live) actions.append(control('模拟安全分发','connector-send-' + c.connector_key,async () => {
+        if (!live && (type !== 'mcp' || c.config_safe.allowed_tools.length)) actions.append(control('模拟安全分发','connector-send-' + c.connector_key,async () => {
           const result = await studioChange('connectors',path + '/dispatch',{
-            payload:{ text:'协作进度更新',quote:{ cost_fen:100,internal_cost:50,margin_rate:1,oa_instance:'demo' } }
+            payload:{ tool:type === 'mcp' ? c.config_safe.allowed_tools[0] : undefined,text:'协作进度更新',quote:{ cost_fen:100,internal_cost:50,margin_rate:1,oa_instance:'demo' } }
           })
           json('dispatch-preview',result)
           return '模拟完成 · 已脱敏 ' + result.redacted_fields.length + ' 个字段'
@@ -1024,6 +1039,7 @@ function renderConnectors({ connectors,supported_types,can_manage }) {
         setup.onclick = () => {
           $('connector-wizard').open = true
           select.value = type
+          select.onchange()
           $('connector-key').focus()
         }
         actions.append(setup)
@@ -1035,8 +1051,11 @@ function renderConnectors({ connectors,supported_types,can_manage }) {
 }
 
 bind('connector-create',async () => {
-  const config_safe = { group_scope_policy:value('connector-scope') }
+  const mcp = value('connector-type') === 'mcp'
+  const config_safe = mcp ? { allowed_tools:splitFields('mcp-tools'),max_data_level:value('mcp-level'),
+    transport_mode:value('mcp-transport') } : { group_scope_policy:value('connector-scope') }
   for (const [name,key] of [['app','app_id'],['corp','corp_id'],['endpoint','endpoint_url']]) {
+    if (mcp) break
     const input = value('connector-' + name)
     if (name === 'endpoint' && input) {
       let url
@@ -1053,6 +1072,200 @@ bind('connector-create',async () => {
   for (const input of $('connector-editor').querySelectorAll('input')) input.value = ''
   $('connector-wizard').open = false
   return result.display_name
+})
+
+const levelNames = { L1_PUBLIC:'公开',L2_INTERNAL:'内部',L3_CONFIDENTIAL:'机密',L4_SECRET_ISOLATED:'绝密隔离' }
+const tierNames = { G0_AUTO:'自动放行',G1_LIGHT_CONFIRM:'轻确认',G2_STRICT_SOD:'职责分离' }
+const checkpointStates = { pending:'待确认',auto_passed:'已自动放行',approved:'已通过',rejected:'已驳回',expired:'已过期' }
+const splitFields = key => value(key).split(/[,，]/).map(s => s.trim()).filter(Boolean)
+const levelBadge = level => badge(level,level.slice(0,2))
+function option(text,value) {
+  const node = element('option',text)
+  node.value = value
+  return node
+}
+function choices(key, labels, placeholder) {
+  const select = $(key), previous = select.value
+  select.replaceChildren(...Object.entries(labels).map(([code,label]) => option(label,code)))
+  if (placeholder) select.prepend(option(placeholder,''))
+  if (Object.hasOwn(labels,previous) || placeholder) select.value = Object.hasOwn(labels,previous) ? previous : ''
+}
+for (const [code,label] of Object.entries(levelNames)) $('level-key').append(badge(code.slice(0,2) + ' ' + label,code.slice(0,2)))
+const levelChoices = Object.fromEntries(Object.entries(levelNames).map(([k,v]) => [k,k.slice(0,2) + ' · ' + v]))
+for (const key of ['boundary-in','boundary-out','mcp-level']) {
+  choices(key,levelChoices)
+  $(key).options[1].defaultSelected = true
+}
+const tierChoices = Object.fromEntries(Object.entries(tierNames).map(([k,v]) => [k,k.slice(0,2) + ' · ' + v]))
+choices('checkpoint-tier',tierChoices)
+choices('checkpoint-status',checkpointStates,'全部状态')
+choices('checkpoint-risk',tierChoices,'全部风险')
+$('checkpoint-tier').options[1].defaultSelected = true
+
+$('connector-type').onchange = () => {
+  const mcp = value('connector-type') === 'mcp'
+  if (mcp) $('connector-mode').value = 'mock'
+  $('connector-mode').disabled = mcp
+  for (const label of document.querySelectorAll('.mcp-only')) label.hidden = !mcp
+  for (const name of ['app','corp','endpoint','scope']) $('connector-' + name).closest('label').hidden = mcp
+}
+function renderMcp(card,c) {
+  const config = c.config_safe
+  card.append(element('small','允许工具 · ' + (config.allowed_tools.join(' / ') || '无，禁止调度')),
+    line('最高密级',levelBadge(config.max_data_level),badge(config.transport_mode,'neutral')))
+}
+
+function clearGovernance() {
+  for (const name of ['boundary-result','boundary-list','boundary-checkpoints','boundary-mcp','checkpoint-summary',
+    'checkpoint-list','checkpoint-room','checkpoint-room-filter','boundary-access']) $(name).replaceChildren()
+  $('boundary-save').disabled = $('checkpoint-editor').disabled = true
+  $('boundary-ref').value = $('boundary-fields').value = ''
+  $('boundary-scope').value = 'connector'
+  $('boundary-in').value = $('boundary-out').value = 'L2_INTERNAL'
+  $('boundary-block').checked = true
+  for (const node of document.querySelectorAll('#checkpoint-editor input,#checkpoint-evidence,#boundary-text,#mcp-tools'))
+    node.value = node.defaultValue
+}
+
+function policyForm() {
+  return { scope_type:value('boundary-scope'),scope_ref:value('boundary-ref'),max_inbound_level:value('boundary-in'),
+    max_outbound_level:value('boundary-out'),redaction_fields:splitFields('boundary-fields'),
+    block_on_violation:$('boundary-block').checked }
+}
+function editPolicy(p) {
+  $('boundary-scope').value = p.scope_type
+  $('boundary-ref').value = p.scope_ref
+  $('boundary-in').value = p.max_inbound_level
+  $('boundary-out').value = p.max_outbound_level
+  $('boundary-fields').value = p.redaction_fields.join(', ')
+  $('boundary-block').checked = p.block_on_violation
+  show('boundary-result','')
+}
+async function loadBoundaries(background = false) {
+  const [boundaries,points,channels] = await Promise.all(['data-boundaries','checkpoints','connectors']
+    .map(view => request(studioPath(view),undefined,{ background })))
+  const { policies,can_manage } = boundaries.data
+  $('boundary-save').disabled = !can_manage
+  show('boundary-access',can_manage ? policies.length + ' 条已保存' : '仅可试算，保存需治理权限')
+  show('boundary-list',policies.length ? '' : '暂无策略，可先试算再保存。')
+  for (const p of policies) {
+    const button = element('button',p.scope_type + ' / ' + p.scope_ref)
+    button.type = 'button'
+    button.title = '载入策略 · 额外脱敏字段 ' + (p.redaction_fields.join('、') || '无')
+    button.append(badge('入 ' + p.max_inbound_level.slice(0,2),p.max_inbound_level.slice(0,2)),
+      badge('出 ' + p.max_outbound_level.slice(0,2),p.max_outbound_level.slice(0,2)),
+      element('small',p.block_on_violation ? '越级阻断' : '仅脱敏'))
+    if (p.redaction_fields.length) button.append(element('small','脱敏 · ' + p.redaction_fields.join('、')))
+    button.onclick = () => editPolicy(p)
+    $('boundary-list').append(button)
+  }
+  const connectors = channels.data.connectors.filter(c => c.connector_type === 'mcp')
+  const mcp = $('boundary-mcp')
+  mcp.replaceChildren()
+  for (const c of connectors) {
+    const card = element('div','')
+    card.className = 'studio-card'
+    card.append(element('strong','MCP · ' + c.display_name),badge(healthLabels[c.health_status],'neutral'))
+    renderMcp(card,c)
+    mcp.append(card)
+  }
+  renderCheckpoints(points.data,true)
+}
+bind('nav-data-boundaries',async () => { tab('data-boundaries'); await loadBoundaries() })
+bind('boundary-save',async () => {
+  const { data } = await request(studioPath('data-boundaries'),policyForm(),{ method:'PUT' })
+  editPolicy(data)
+  await loadBoundaries(true)
+  return '已更新 ' + data.scope_ref
+})
+for (const key of ['boundary-editor','boundary-text']) $(key).oninput = () => show('boundary-result','')
+bind('boundary-preview',async () => {
+  const { scope_type,scope_ref,...policy } = policyForm()
+  const { data } = await request(studioPath('data-boundaries') + '/preview',{ text:value('boundary-text'),...policy })
+  const decision = { allow:'放行',redact_only:'脱敏后放行',block:'超出上限 · 阻断' }[data.decision]
+  $('boundary-result').replaceChildren(line('原始密级命中',...data.matched_levels.map(levelBadge)),
+    line('出站判定',badge(decision,data.blocked ? 'blocked' : 'ready')),
+    element('small','脱敏后对方可见内容' + (data.blocked ? '（仅预览）' : '')),element('p',data.recipient_preview.text || '无'))
+  return decision
+})
+
+function renderCheckpoints(data,compact = false) {
+  const list = $(compact ? 'boundary-checkpoints' : 'checkpoint-list')
+  const points = compact ? data.checkpoints.slice(0,3) : data.checkpoints
+  list.replaceChildren()
+  if (!points.length) list.append(element('p','暂无符合条件的确认点'))
+  if (!compact) {
+    $('checkpoint-editor').disabled = !data.can_create
+    show('checkpoint-summary',points.length + ' 项 · ' + points.filter(p => p.status === 'pending').length + ' 项待确认')
+  }
+  for (const p of points) {
+    const card = element('div',''), tier = p.risk_tier
+    card.className = 'studio-card checkpoint'
+    card.append(element('strong',p.action_type),badge(tier,tier.slice(0,2)),
+      badge(checkpointStates[p.status],p.status === 'pending' ? 'warning' : 'neutral'),
+      element('p',p.reason_summary + ' · ' + p.requested_by),
+      element('div','脱敏证据 · ' + JSON.stringify(p.evidence_payload.recipient_preview?.payload ?? {})),
+      element('small','不可逆影响 · ' + (p.irreversible_impact || '未说明') + '　回滚 · ' + (p.rollback_hint || '未说明')))
+    if (p.status === 'pending') {
+      const strict = tier === 'G2_STRICT_SOD'
+      if (strict && p.requested_by === actor) card.append(element('small','申请人不能自批，请另一位审批人处理。'))
+      else if (strict ? data.can_approve : data.can_confirm) {
+        const actions = element('div',''), note = element('input','')
+        actions.className = 'row'
+        note.placeholder = '裁决意见（可选）'
+        note.setAttribute('aria-label','裁决意见')
+        note.className = 'grow'
+        actions.append(note)
+        for (const [decision,label] of [['approve','通过'],['reject','驳回']]) {
+          const key = (compact ? 'quick-' : 'checkpoint-') + decision + '-' + tier
+          actions.append(control(label,key,async () => {
+            await request(studioPath('checkpoints') + '/' + p.checkpoint_id + '/decide',
+              { decision,decision_note:note.value.trim() })
+            await refreshGovernance(compact)
+          }))
+        }
+        card.append(actions)
+      } else card.append(element('small',employee() ? '请由有确认权限的人员处理。' : 'Agent 不可代签，请切换到真人审批人。'))
+    } else if (p.decided_by) card.append(element('small','裁决人 · ' + p.decided_by + '　' + (p.decision_note || '')))
+    list.append(card)
+  }
+}
+
+async function loadCheckpoints(background = false) {
+  const roomOptions = Object.fromEntries(available.map(r => [r.room_id,r.business_no]))
+  choices('checkpoint-room',roomOptions,'不关联房间')
+  choices('checkpoint-room-filter',roomOptions,'全部房间')
+  const filters = new URLSearchParams()
+  for (const [name,key] of [['status','status'],['risk_tier','risk'],['room_id','room-filter']]) {
+    const filter = value('checkpoint-' + key)
+    if (filter) filters.set(name,filter)
+  }
+  const { data } = await request(studioPath('checkpoints') + '?' + filters,undefined,{ background })
+  renderCheckpoints(data)
+}
+async function refreshGovernance(compact) {
+  await (compact ? loadBoundaries(true) : loadCheckpoints(true))
+  if (employee()) renderInbox((await request('/v1/internal/inbox/needs-you',undefined,{ background:true })).data)
+}
+async function openCheckpoints(status = '') {
+  tab('checkpoints')
+  $('checkpoint-status').value = status
+  $('checkpoint-risk').value = $('checkpoint-room-filter').value = ''
+  await loadCheckpoints()
+}
+for (const key of ['nav-checkpoints','boundary-all']) bind(key,() => openCheckpoints())
+bind('checkpoint-filter',() => loadCheckpoints())
+bind('checkpoint-create',async () => {
+  let evidence_payload
+  try { evidence_payload = JSON.parse(value('checkpoint-evidence') || '{}') }
+  catch { throw Object.assign(new Error('证据需为有效的 JSON 对象'),{ code:'invalid_json' }) }
+  const { data } = await request(studioPath('checkpoints'),{ risk_tier:value('checkpoint-tier'),
+    action_type:value('checkpoint-action'),reason_summary:value('checkpoint-reason'),evidence_payload,
+    room_id:value('checkpoint-room') || null,irreversible_impact:value('checkpoint-impact'),rollback_hint:value('checkpoint-rollback') })
+  $('checkpoint-status').value = $('checkpoint-risk').value = $('checkpoint-room-filter').value = ''
+  for (const node of $('checkpoint-editor').querySelectorAll('input,textarea')) node.value = node.defaultValue
+  await refreshGovernance(false)
+  return checkpointStates[data.status]
 })
 
 switchSession()

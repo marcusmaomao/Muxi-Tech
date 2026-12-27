@@ -204,11 +204,11 @@ test('R7 reporting checks reject self and indirect cycles and missing parents', 
 })
 
 test('R7 channel adapters simulate deterministically and fail closed for live delivery', async () => {
-  assert.deepEqual([...channels.keys()],['dingtalk','feishu','wecom','paperclip','oa','ledger','cli_bridge'])
+  assert.deepEqual([...channels.keys()],['dingtalk','feishu','wecom','paperclip','oa','ledger','cli_bridge','mcp'])
   for (const [type,adapter] of channels) {
-    const c = { connector_id:'demo',connector_type:type,mode:'mock',config_safe:{ group_id:'sales' } }
+    const c = { connector_id:'demo',connector_type:type,mode:'mock',config_safe:type === 'mcp' ? { allowed_tools:['docs.search'] } : { group_id:'sales' } }
     assert.deepEqual(await adapter.testHealth(c),{ health_status:'mock_ready',simulated:true })
-    const send = () => adapter.dispatch(c,{ text:'hello' },'once')
+    const send = () => adapter.dispatch(c,type === 'mcp' ? { tool:'docs.search' } : { text:'hello' },'once')
     const result = await send()
     assert.equal(result.channel,type)
     if (type === 'dingtalk') {
@@ -224,4 +224,83 @@ test('R7 channel adapters simulate deterministically and fail closed for live de
     assert.equal((await adapter.testHealth(c)).health_status,'disconnected')
     assert.equal((await send()).accepted,false)
   }
+})
+
+test('R8 classifies text and structured fields, strips nested values and keeps a safe preview', async () => {
+  const { previewBoundary } = await import('../src/data_boundary.mjs')
+  for (const [level,terms] of [
+    ['L1_PUBLIC',['对外报价单']],
+    ['L2_INTERNAL',['内部评审','内部群','审批单','会议纪要','员工工号','internal_note','draft_review']],
+    ['L3_CONFIDENTIAL',['成本','毛利','底价','进价','返点','内部价','cost_fen','internal_cost','margin_rate','floor_price','oa_instance']],
+    ['L4_SECRET_ISOLATED',['凭据','令牌','私钥','密码','Bearer','sk-','app_secret','api_key','private_key','audit_private']]
+  ]) for (const term of terms) {
+    assert.equal(previewBoundary({ text:term }).detected_level,level,term)
+    assert.equal(previewBoundary({ payload:{ [term]:1 } }).detected_level,level,term)
+  }
+  const input = { text:'对外报价单 1280，底价 975；交付周五，凭据示例',
+    payload:{ nested:[{ phone:'hidden',internalNote:'review',cost_fen:975,visible:true }],api_key:'example' } }
+  const rule = { max_outbound_level:'L2_INTERNAL',redaction_fields:['PHONE'],block_on_violation:true }
+  const result = previewBoundary(input,rule)
+  assert.deepEqual(result.matched_levels,['L2_INTERNAL','L3_CONFIDENTIAL','L4_SECRET_ISOLATED'])
+  assert.ok(result.matched_rules.length >= 3)
+  assert.equal(result.decision,'block')
+  assert.ok(result.blocked && !result.allowed)
+  assert.match(result.redacted_text,/1280.*已脱敏:L3.*交付周五.*已脱敏:L4/)
+  assert.deepEqual(result.redacted_payload,{ nested:[{ visible:true }] })
+  assert.deepEqual(result.redacted_fields,['api_key','cost_fen','internalNote','phone'])
+  assert.doesNotMatch(JSON.stringify(result),/975|hidden|example|"review"/)
+  assert.equal(input.payload.nested[0].cost_fen,975)
+  assert.equal(previewBoundary(input,{ ...rule,block_on_violation:false }).decision,'redact_only')
+  assert.equal(previewBoundary({ text:'报价单' },rule).decision,'allow')
+  assert.equal(previewBoundary({ payload:{ margin_rate:20 } },{ max_outbound_level:'L3_CONFIDENTIAL' }).decision,'redact_only')
+})
+
+test('R8 checkpoint status and signers derive solely from the authenticated actor', async () => {
+  const { initialStatus,authorizeDecision } = await import('../src/checkpoints.mjs')
+  assert.equal(initialStatus('G0_AUTO'),'auto_passed')
+  for (const tier of ['G1_LIGHT_CONFIRM','G2_STRICT_SOD']) assert.equal(initialStatus(tier),'pending')
+  assert.throws(() => initialStatus('G3'),{ status:400 })
+  const actor = { kind:'employee',roles:['directory_approver'],person_id:'reviewer' }
+  const row = { risk_tier:'G2_STRICT_SOD',requested_by:'applicant',status:'pending' }
+  authorizeDecision(actor,row)
+  assert.throws(() => authorizeDecision({ ...actor,person_id:'applicant' },row),{ code:'SELF_APPROVAL_FORBIDDEN' })
+  for (const flags of [{ kind:'worker' },{ principalType:'agent' },{ isAgent:true }])
+    assert.throws(() => authorizeDecision({ ...actor,...flags },row),{ code:'AGENT_APPROVAL_FORBIDDEN' })
+  const light = { ...row,risk_tier:'G1_LIGHT_CONFIRM',requested_by:'reviewer' }
+  authorizeDecision(actor,light)
+  assert.throws(() => authorizeDecision({ ...actor,roles:['auditor'] },light),{ status:403 })
+  assert.throws(() => authorizeDecision(actor,{ ...light,status:'approved' }),{ status:409 })
+})
+
+test('R8 MCP rejects ambiguous tools, unsafe transports and nested credential aliases', () => {
+  for (const key of ['audit_private','Bearer','私钥','密钥','令牌','密码','凭据','api.key','client-secret'])
+    assert.throws(() => rejectSecrets({ args:[{ [key]:'example' }] }),{ status:400,code:'secret_field_forbidden' })
+  const config_safe = safeConfig({ allowed_tools:['docs.search'] },'mcp')
+  assert.equal(config_safe.max_data_level,'L2_INTERNAL')
+  assert.equal(config_safe.transport_mode,'stdio_disabled')
+  for (const changes of [{ allowed_tools:'all' },{ allowed_tools:['*'] },{ allowed_tools:[null] },
+    { transport_mode:'stdio' },{ max_data_level:'unknown' },{ command:'run' }])
+    assert.throws(() => safeConfig(changes,'mcp'),{ status:400 })
+  const adapter = channels.get('mcp'), connector = { mode:'mock',config_safe,connector_id:'m' }
+  for (const payload of [{},{ tool:'docs.delete' },{ tool:'docs.search',tool_name:'docs.delete' }])
+    assert.throws(() => adapter.dispatch(connector,payload,'one'),{ status:403 })
+  assert.equal(adapter.dispatch(connector,{ tool:'docs.search' },'two').accepted,true)
+  assert.throws(() => adapter.dispatch(connector,{ tool:'docs.search',args:{ token:'example' } },'bad'),{ status:400 })
+  assert.deepEqual(redact({ details:[{ floor_price:37,text:'内部评审' }] }),{
+    payload_sent:{ details:[{ text:'[已脱敏:L2]' }] },redacted_fields:['floor_price']
+  })
+})
+
+test('R8 delimiters cannot leak credential continuations or the tail of a price', async () => {
+  const { previewBoundary } = await import('../src/data_boundary.mjs')
+  const mixed = previewBoundary({ text:'成本 780 凭据示例' })
+  assert.match(mixed.redacted_text,/已脱敏:L3.*已脱敏:L4/)
+  for (const text of ['凭据：\nexample','密码: sample;example','authorization=Basic demo,example',
+    '底价 1,080 元','成本：\n1080','-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----']) {
+    const preview = previewBoundary({ text,payload:{ details:[text] } })
+    assert.doesNotMatch(JSON.stringify(preview),/example|080/)
+    assert.match(preview.redacted_text,/已脱敏/)
+  }
+  for (const key of ['pwd','access_key','accessKey','passphrase'])
+    assert.throws(() => rejectSecrets({ [key]:'example' }),{ status:400 })
 })

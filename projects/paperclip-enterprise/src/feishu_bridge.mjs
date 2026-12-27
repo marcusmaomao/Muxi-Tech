@@ -1,3 +1,5 @@
+import { auditBoundary, denied, inboundPolicies, previewBoundary, scopedPolicies } from './data_boundary.mjs'
+import { rejectSecrets } from './unified_connectors.mjs'
 import { randomUUID } from 'node:crypto'
 import { fail, field } from './common.mjs'
 import { hasRole } from './auth.mjs'
@@ -313,9 +315,23 @@ export async function bridgeRequest(client, ctx, feishu) {
     return ok(retry ? updated : { ...updated, drifted: unexpected_members.length > 0, unexpected_members })
   }
   if (!bridge) fail(404,'bridge_not_found')
-  if (route === 'pullFeishuBridge') return pullMessages(client,feishu,bridge)
-  if (inbound) return ingest(client,bridge,body)
-  if (route === 'outboundFeishuBridge') return outbound(client,feishu,bridge,body)
+  if (inbound || route === 'outboundFeishuBridge' || route === 'pullFeishuBridge') {
+    const policies = await scopedPolicies(client,tenant_id,[['room',room_id],['connector','feishu'],
+      ['connector',bridge.bridge_id],['connector',bridge.chat_id]])
+    if (route === 'pullFeishuBridge') return pullMessages(client,feishu,bridge,ctx,inboundPolicies(policies))
+    const { text = '',payload,...meta } = body
+    if (!inbound && (!field(meta.message_kind) || !/^[a-z][a-z0-9_-]*$/i.test(meta.message_kind)))
+      fail(422,'invalid_message')
+    rejectSecrets(meta)
+    rejectSecrets(payload,{ redactText:true })
+    if (typeof text !== 'string') fail(422,'invalid_message')
+    const preview = previewBoundary({ text,payload },inbound ? inboundPolicies(policies) : policies)
+    if (preview.blocked) return denied(client,ctx,room_id,'DATA_BOUNDARY_BLOCKED',preview)
+    if (policies.length || !inbound) await auditBoundary(client,ctx,room_id,preview.decision,
+      { detected_level:preview.detected_level })
+    if (inbound) return ingest(client,bridge,{ ...body,text:preview.redacted_text })
+    return outbound(client,feishu,bridge,{ ...meta,text:preview.redacted_text,payload:preview.redacted_payload ?? {} })
+  }
   if (route !== 'approveGuest') fail(404,'route_not_found')
   const { action = 'approve' } = body
   if (!['approve','block'].includes(action)) fail(422,'invalid_guest_action')
@@ -386,13 +402,13 @@ export function senderType(sender, feishu = {}) {
     ? 'agent' : 'human'
 }
 
-async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scope }) {
+async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scope },ctx,policies) {
   if (!chat_id) fail(409,'bridge_not_synced')
   if (group_scope !== 'internal') fail(403,'internal_group_required')
   let items
   try { items = await feishu.pullMessages(chat_id) }
   catch (err) { fail(502,'feishu_pull_failed',feishu.live ? err.message : 'Feishu pull failed') }
-  let inserted_count = 0, pulled_count = 0
+  const batch = []
   for (const item of items) {
     if (!item || item.deleted || (item.msg_type && item.msg_type !== 'text')) continue
     const id = item.message_id
@@ -400,6 +416,12 @@ async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scop
       item.sender_ref,item.sender_open_id,item.sender_id].find(field)
     const body = pulledText(item)
     if (!field(id) || !field(sender) || !body.trim() || body.includes('\0') || !body.isWellFormed()) continue
+    const preview = previewBoundary({ text:body },policies)
+    if (preview.blocked) return denied(client,ctx,room_id,'DATA_BOUNDARY_BLOCKED',preview)
+    batch.push({ item,id,sender,body:preview.redacted_text })
+  }
+  let inserted_count = 0, pulled_count = 0
+  for (const { item,id,sender,body } of batch) {
     const time = item.create_time ? new Date(Number(item.create_time)) : null
     const result = await client.query(`INSERT INTO pcx.room_message
       (tenant_id,room_id,message_id,external_event_id,kind,source_channel,sender_type,sender_ref,body,meta,created_at)

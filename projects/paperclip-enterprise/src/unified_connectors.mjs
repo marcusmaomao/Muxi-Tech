@@ -1,16 +1,18 @@
+import { dataLevel, levels, previewBoundary, secretField } from './data_boundary.mjs'
 import { digest, fail, field } from './common.mjs'
 
 const mandatory = ['cost_fen','internal_cost','margin_rate','oa_instance']
-const sensitive = /secret|apikey|token|password|passwd|privatekey|credential|authorization|cookie/i
 
-export function rejectSecrets(value, depth = 0) {
+export function rejectSecrets(value, { redactText = false } = {}, depth = 0) {
   if (depth > 64) fail(400,'invalid_depth')
   if (typeof value === 'string' && (!value.isWellFormed() || value.includes('\0'))) fail(400,'invalid_text')
+  if (!redactText && typeof value === 'string' && !levels.includes(value) && secretField(value))
+    fail(400,'secret_field_forbidden')
   if (!value || typeof value !== 'object') return
   for (const [name,item] of Object.entries(value)) {
-    if (sensitive.test(name.replace(/[^a-z]/gi,''))) fail(400,'secret_field_forbidden')
+    if (secretField(name)) fail(400,'secret_field_forbidden')
     if (!field(name)) fail(400,'invalid_field')
-    rejectSecrets(item,depth + 1)
+    rejectSecrets(item,{ redactText },depth + 1)
   }
 }
 
@@ -19,8 +21,17 @@ export function object(value) {
   return value
 }
 
-export function safeConfig(config) {
-  object(config)
+export function safeConfig(config, type) {
+  rejectSecrets(object(config))
+  if (type === 'mcp') {
+    const { allowed_tools = [],max_data_level = 'L2_INTERNAL',transport_mode = 'stdio_disabled' } = config
+    if (Object.keys(config).some(k => !['allowed_tools','max_data_level','transport_mode'].includes(k)))
+      fail(400,'invalid_mcp_config')
+    if (!Array.isArray(allowed_tools) || !allowed_tools.every(t => field(t) && /^[a-zA-Z0-9_.-]+$/.test(t)))
+      fail(400,'invalid_allowed_tools')
+    if (!['stdio_disabled','http_mock'].includes(transport_mode)) fail(400,'invalid_transport_mode')
+    return { allowed_tools:[...new Set(allowed_tools)],max_data_level:dataLevel(max_data_level),transport_mode }
+  }
   if (config.endpoint_url !== undefined) {
     if (typeof config.endpoint_url !== 'string') fail(400,'invalid_endpoint')
     let url
@@ -38,18 +49,11 @@ export function policy(input = {}) {
 }
 
 export function redact(payload, input) {
-  const strip = new Set(policy(input).strip_fields), removed = new Set()
-  function clean(value) {
-    if (Array.isArray(value)) return value.map(clean)
-    if (!value || typeof value !== 'object') return value
-    const entries = []
-    for (const [name,item] of Object.entries(value)) {
-      if (strip.has(name.toLowerCase())) removed.add(name)
-      else entries.push([name,clean(item)])
-    }
-    return Object.fromEntries(entries)
-  }
-  return { payload_sent:clean(payload),redacted_fields:[...removed].sort() }
+  rejectSecrets(payload,{ redactText:true })
+  const { redacted_payload,redacted_fields } = previewBoundary({ payload },{
+    redaction_fields:policy(input).strip_fields,block_on_violation:false
+  })
+  return { payload_sent:redacted_payload,redacted_fields }
 }
 
 export class ChannelAdapter {
@@ -99,8 +103,28 @@ class DingTalkBridge extends GroupBridge {
   }
 }
 
+export function mcpTool(connector, payload, request = {}) {
+  const tools = [request.tool,request.tool_name,payload.tool,payload.tool_name].filter(t => t !== undefined)
+  const [tool] = tools
+  const config = safeConfig(connector.config_safe,'mcp')
+  if (!field(tool) || !config.allowed_tools.includes(tool) || tools.some(t => t !== tool))
+    fail(403,'MCP_TOOL_FORBIDDEN')
+  return tool
+}
+
+class McpAdapter extends ChannelAdapter {
+  constructor() { super('mcp') }
+
+  dispatch(connector, payload, key, selected) {
+    const tool = mcpTool(connector,payload,{ tool:selected })
+    const safe = redact(payload,connector.redaction_policy)
+    return { ...super.dispatch(connector,{ tool,payload:safe.payload_sent },key),tool }
+  }
+}
+
 export const channels = new Map([
   ['dingtalk',new DingTalkBridge()],
   ...['feishu','wecom'].map(type => [type,new GroupBridge(type)]),
-  ...['paperclip','oa','ledger','cli_bridge'].map(type => [type,new ChannelAdapter(type)])
+  ...['paperclip','oa','ledger','cli_bridge'].map(type => [type,new ChannelAdapter(type)]),
+  ['mcp',new McpAdapter()]
 ])

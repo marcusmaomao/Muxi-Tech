@@ -165,3 +165,48 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
   .org-layout,.studio-editor .fields { grid-template-columns:minmax(0,1fr) }
   .prompt { grid-column:auto }
 }
+
+/* Boundary policies and human decisions */
+.boundary-layout { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:22px }
+.boundary-layout > div { min-width:0 }
+.boundary-layout .row { margin:8px 0; gap:6px }
+.boundary-layout > div > .row:first-child,.boundary-layout .studio-editor > .row:first-child {
+  justify-content:space-between; margin-top:0
+}
+.boundary-layout strong { font-size:16px; letter-spacing:0 }
+.boundary-layout small,#boundary-list { font-size:13px; color:#546b7b }
+#boundary-editor { grid-template-columns:1fr 1.25fr 1fr 1fr }
+#boundary-editor label { min-width:0 }
+#boundary-editor select,#boundary-editor input { padding-inline:6px }
+#boundary-list { margin:10px 0 14px; max-height:150px; overflow:auto }
+#boundary-list button { display:flex; align-items:center; width:100%; flex-wrap:wrap; gap:5px; border-color:var(--line); margin:4px 0; overflow-wrap:anywhere }
+#boundary-list .badge:first-child { margin-left:auto }
+.badge.L1,.badge.G0 { background:#e1f5ed; color:#076345 }
+.badge.L2 { background:#e2eefc; color:#215387 }
+.badge.L3,.badge.G1 { background:#ffefce; color:#82470c }
+.badge.L4,.badge.G2 { background:#fce6e6; color:#982c3d }
+#level-key { display:flex; flex-wrap:wrap; gap:4px }
+#level-key .badge { font-weight:600; padding:4px 10px }
+#boundary-result:not(:empty) { border-top:1px solid var(--line); padding-top:5px; font-size:14px }
+#boundary-result p,.checkpoint > div:not(.row) { padding:9px 12px; margin:6px 0; background:#ecf6f3; color:#12564e; border-radius:7px; overflow-wrap:anywhere; white-space:pre-wrap }
+#boundary-mcp .studio-card { margin-top:14px; padding:13px 16px }
+#boundary-mcp .row { margin-bottom:0 }
+#checkpoint-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:14px }
+.checkpoint { padding:14px 16px; font-size:13px }
+.checkpoint .badge { margin-top:4px }
+.checkpoint p { margin:6px 0 }
+.checkpoint .row { flex-wrap:wrap; margin-top:10px }
+.checkpoint input.grow { min-height:34px; min-width:100px; padding:5px 9px; font-size:13px }
+.checkpoint button:first-of-type { background:var(--teal); color:white; border-color:var(--teal) }
+.checkpoint button:last-of-type { color:#9b3423 }
+#boundary-checkpoints { display:grid; gap:10px }
+#checkpoints > .row label { min-width:120px }
+@media(max-width:1250px) {
+  .boundary-layout { grid-template-columns:minmax(0,1fr) }
+  #boundary-checkpoints { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)) }
+}
+@media(max-width:720px) {
+  #boundary-editor { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #boundary-editor .prompt { grid-column:1/-1 }
+  .boundary-layout .studio-editor { padding:12px }
+}
