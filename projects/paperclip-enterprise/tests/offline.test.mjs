@@ -52,3 +52,17 @@ test('mock adapter faults do not record success', async () => {
   assert.equal(adapters.calls.length, 0)
   assert.equal((await adapters.oa('check', 'ref')).simulated, true)
 })
+
+test('private channel retries preserve existing members and report only new additions', async () => {
+  const { paperclip } = mockAdapters(call => {
+    if (call.action === 'addMember' && call.member === 'blocked') throw new Error('offline')
+  })
+  await paperclip.createPrivateChannel('channel')
+  assert.equal(await paperclip.addMember('channel', 'original'), true)
+  await paperclip.createPrivateChannel('channel')
+  assert.equal(await paperclip.addMember('channel', 'original'), false)
+  await assert.rejects(paperclip.addMember('channel', 'blocked'), /offline/)
+  await paperclip.addMember('channel', 'new')
+  await paperclip.removeMember('channel', 'new')
+  assert.deepEqual(await paperclip.listMembers('channel'), ['original'])
+})

@@ -25,15 +25,20 @@ export async function write(client, ctx) {
     outcome = await suspend(client, ctx)
     ref = 'suspension/' + outcome + '/' + digest(ctx.body)
   }
+  return recordOperation(client, ctx, ref, 'succeeded', outcome,
+    { review_ref: ctx.body.review_ref, event_id: ctx.body.event_id })
+}
+
+export async function recordOperation(client, ctx, ref, status, outcome, evidence) {
   const { tenant_id, actor, trace_id, route } = ctx
   const id = randomUUID()
   const { rows: [row] } = await client.query(`INSERT INTO pcx.operation
     (tenant_id,operation_id,trace_id,status,resource_ref,actor_ref)
-    VALUES ($1,$2,$3,'succeeded',$4,$5) RETURNING *`, [tenant_id, id, trace_id, ref, actor])
+    VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`, [tenant_id, id, trace_id, status, ref, actor])
   await client.query(`INSERT INTO pcx.audit_log
     (tenant_id,event_id,actor_ref,operation,object_ref,outcome,evidence_ref)
     VALUES ($1,$2,$3,$4,$5,$6,$7)`, [tenant_id, id, actor, route, ref, outcome,
-    JSON.stringify({ trace_id, review_ref: ctx.body.review_ref, event_id: ctx.body.event_id })])
+    JSON.stringify({ trace_id, ...evidence })])
   return { status: 202, headers: { 'Content-Type': 'application/json' }, body: operation(row) }
 }
 

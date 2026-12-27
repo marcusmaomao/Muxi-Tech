@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='001_enterprise'")
@@ -71,4 +71,36 @@ test('role boundary on 001 and dual role / setting boundary on all 002 tables', 
   await assert.rejects(db.tx('t_alpha', c => c.query(
     "INSERT INTO pcx.operation VALUES ('t_beta','other','t','succeeded','r','a')")), { code: '42501' })
   await assert.rejects(db.pool.query('SELECT * FROM pcx.operation'), { code: '42501' })
+})
+
+test('S2 requires both tenant boundaries and reserves each open business number once', async () => {
+  const tables = ['project_member','room_plan','plan_seat']
+  const result = await db.admin.query(`SELECT relname FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`, [tables])
+  assert.equal(result.rowCount, tables.length)
+  for (const t of tenants) {
+    await db.tx(t, c => c.query("INSERT INTO pcx.person VALUES ($1,'room-owner','idp','room-owner')", [t]))
+    await db.tx(t, c => c.query("INSERT INTO pcx.project_member VALUES ($1,'project','room-owner')", [t]))
+    await db.tx(t, async c => {
+      await c.query(`INSERT INTO pcx.room_plan(tenant_id,plan_id,project_ref,business_no,owner_id,scope_version)
+        VALUES ($1,'plan','project','Q','room-owner','v1')`, [t])
+      await c.query(`INSERT INTO pcx.plan_seat(tenant_id,plan_id,seat_id,owner_id,role_code)
+        VALUES ($1,'plan','seat','room-owner','review')`, [t])
+      await c.query(`INSERT INTO pcx.room(tenant_id,room_id,owner_id,channel_ref,business_no)
+        VALUES ($1,'room','room-owner','channel','Q')`, [t])
+    }, 'app')
+  }
+  for (const table of tables) await db.tx('t_alpha', async c => {
+    const read = async () => (await c.query(`SELECT tenant_id FROM pcx.${table}`)).rows
+    assert.deepEqual(await read(), [{ tenant_id: 't_alpha' }])
+    await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+    assert.deepEqual(await read(), [])
+  }, 'app')
+  await assert.rejects(db.tx('t_alpha', c => c.query(
+    "INSERT INTO pcx.project_member VALUES ('t_beta','other','room-owner')")), { code: '42501' })
+  const insert = () => db.tx('t_alpha', c => c.query(`INSERT INTO pcx.room
+    (tenant_id,room_id,owner_id,channel_ref,business_no) VALUES ('t_alpha','next','room-owner','next','Q')`), 'app')
+  await assert.rejects(insert(), { code: '23505' })
+  await db.tx('t_alpha', c => c.query("UPDATE pcx.room SET closed_at=now() WHERE room_id='room'"), 'app')
+  await insert()
 })
