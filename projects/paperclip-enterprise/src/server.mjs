@@ -1,7 +1,8 @@
 import { governanceRequest, governanceRoutes } from './governance.mjs'
 import { studioRequest, studioRoutes } from './agent_studio.mjs'
 import { prdRequest, prdRoutes } from './prd_targets.mjs'
-import { serveStatic, workbench } from './workbench.mjs'
+import { workflowRequest, workflowRoutes } from './workflows.mjs'
+import { serveStatic, workbench, onboardingReadiness } from './workbench.mjs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -46,7 +47,7 @@ internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/messages$/,'postMessage')
 internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/messages$/,'listMessages')
 internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/questions$/,'askQuestion')
 internal('POST',/^\/v1\/internal\/questions\/([^/]+)\/answer$/,'answerQuestion',[{ employee: [] }])
-internal('GET',/^\/v1\/internal\/inbox\/needs-you$/,'needsYou',[{ employee: [] }])
+internal('GET',/^\/v1\/internal\/(?:inbox\/)?needs-you$/,'needsYou',[{ employee: [] }])
 
 for (const [method,pattern,operationId] of governanceRoutes)
   routes.push({ method,pattern,op:{ operationId,security:readers,parameters:[],internal:true,governance:true } })
@@ -55,6 +56,9 @@ for (const [method,pattern,operationId] of studioRoutes)
   routes.push({ method,pattern,op:{ operationId,security:readers,parameters:[],internal:true,studio:true } })
 
 const employees = [{ employee: [] }]
+internal('GET',/^\/v1\/internal\/onboarding\/readiness$/,'onboardingReadiness',employees)
+for (const [method,pattern,operationId] of workflowRoutes)
+  routes.push({ method,pattern,op:{ operationId,security:employees,parameters:[],internal:true,workflow:true } })
 for (const [method,pattern,operationId,handler] of prdRoutes)
   routes.push({ method,pattern,op:{ operationId,security:employees,parameters:[],internal:true,prd:handler } })
 routes.push({ ...routes.find(r => r.op.operationId === 'dispatch'),pattern:/^\/v1\/rooms\/([^/]+)\/tasks$/ })
@@ -88,8 +92,8 @@ async function input(req, op) {
   }
   if (op.operationId === 'putMapping' && !size) fail(400,'invalid_mapping')
   if (!size) {
-    if (op.studio && req.method === 'PATCH') fail(400,'missing_body')
-    if ((op.prd || op.studio) && req.method === 'POST') return {}
+    if ((op.studio || op.workflow) && req.method === 'PATCH') fail(400,'missing_body')
+    if ((op.prd || op.studio || op.workflow) && req.method === 'POST') return {}
     if (['notify','pullFeishuBridge','retryFeishuBridge','reconcileFeishuBridge','approveGuest'].includes(op.operationId)) return {}
     if (op.requestBody || (op.internal && ['POST','PUT'].includes(req.method))) fail(422, 'missing_body')
     return
@@ -207,6 +211,8 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (ctx.route === 'onboardingReadiness') return onboardingReadiness(client,ctx)
+    if (op.workflow) return workflowRequest(client,{ ...ctx,resource:id ?? '' })
     if (op.governance) return governanceRequest(client,ctx,new URL(req.url,'http://localhost').searchParams)
     if (op.studio) return studioRequest(client,{ ...ctx,resource:id ?? '' })
     if (op.prd) return prdRequest(op.prd,client,{ ...ctx,item },new URL(req.url,'http://localhost').searchParams)

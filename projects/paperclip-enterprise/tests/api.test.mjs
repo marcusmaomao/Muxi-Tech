@@ -1774,3 +1774,386 @@ test('R8 MCP exact tools, simulated health, secret refusal and enforced outbound
   const { rows } = await db.admin.query('SELECT response_body FROM pcx.idempotency_record WHERE resource_key=$1',[c.connector_id])
   for (const row of rows) assert.doesNotMatch(JSON.stringify(row.response_body.payload_sent),/734|example/)
 })
+
+const workflows = '/v1/internal/workflows', workflowRuns = '/v1/internal/workflow-runs'
+const templates = '/v1/internal/workflow-templates', readiness = '/v1/internal/onboarding/readiness'
+const step = (name,checkpoint_tier = 'G0_AUTO') => ({ node_key:name,title:name,skill_key:name,
+  assigned_role:'sales',max_data_level:'L3_CONFIDENTIAL',checkpoint_tier })
+const flow = (name,nodes) => ({ workflow_key:name,display_name:name,nodes })
+
+test('R9 readiness reflects six live tenant counts, simulation limits and next actions', async () => {
+  const read = async caller => (await request(readiness,200,{ caller })).value
+  const baseline = await read(beta), alpha = await read(outsider)
+  const { rows:[{ count }] } = await db.tx('t_beta',c =>
+    c.query("SELECT count(*)::int FROM pcx.person WHERE tenant_id='t_beta'"),'app')
+  assert.equal(baseline.total_count,6)
+  assert.equal(baseline.items.length,6)
+  assert.deepEqual(Object.fromEntries(baseline.items.map(row => [row.key,row.count])),
+    { directory:count,room:0,agent:0,connector:0,data_boundary:0,workflow:0 })
+  assert.equal(baseline.ready_count,1)
+  assert.equal(baseline.score_percent,17)
+  assert.ok(baseline.simulation_notice)
+  for (const row of baseline.items) {
+    assert.equal(row.ready,row.key === 'directory')
+    assert.ok(row.label && row.status_text && row.action_view && row.action_label)
+    if (!row.ready) assert.ok(row.fix_hint)
+  }
+  await db.tx('t_beta',c => c.query("INSERT INTO pcx.room VALUES ('t_beta','onboard','owner','onboard')"),'app')
+  await govern({ ...boundary,scope_ref:'onboarding' },200,beta)
+  const partial = await read(beta)
+  assert.equal(partial.ready_count,3)
+  assert.equal(partial.score_percent,50)
+  const applied = await request(templates + '/sales_quote_approval/apply',201,{ caller:beta,body:{} })
+  const ready = await read(beta)
+  assert.equal(ready.ready_count,6)
+  assert.equal(ready.score_percent,100)
+  assert.ok(ready.items.every(row => row.ready))
+  assert.deepEqual(Object.fromEntries(ready.items.map(row => [row.key,row.count])),{
+    directory:count,room:1,agent:applied.value.agents.length,connector:applied.value.connectors.length,
+    data_boundary:1,workflow:1
+  })
+  assert.deepEqual(await read(outsider),alpha)
+})
+
+test('R9 workflow editing validates ordered nodes and tenant references atomically', async () => {
+  const caller = managerR7, initial = flow('manual',[step('prepare')])
+  await request(workflows,401,{ caller:null })
+  for (const actor of [outsider,worker]) await forbidden(workflows,{ caller:actor,body:initial })
+  for (const extra of [{ display_name:' ' },{ status:'unknown' },{ nodes:[{ ...step('bad'),title:'' }] }])
+    await request(workflows,400,{ caller,body:{ ...initial,...extra } })
+  const { value:first } = await request(workflows,201,{ caller,body:initial })
+  await request(workflows,409,{ caller,body:initial })
+  const path = workflows + '/' + first.workflow_id
+  const patch = { method:'PATCH',body:{ display_name:'客户跟进',description:'准备材料',industry_tag:'sales' } }
+  const nodes = [step('collect'),step('review','G1_LIGHT_CONFIRM')]
+  const replace = { method:'PUT',body:{ nodes } }
+  for (const [url,options] of [[path,patch],[path + '/nodes',replace],[path + '/runs',{ body:{} }]]) {
+    await forbidden(url,options)
+    await request(url,404,{ ...options,caller:beta })
+  }
+  await request(path,404,{ caller:beta })
+  const { value:renamed } = await request(path,200,{ ...patch,caller:tenantAdmin })
+  assert.equal(renamed.display_name,'客户跟进')
+  assert.equal(renamed.description,'准备材料')
+  assert.equal(renamed.industry_tag,'sales')
+  assert.equal(renamed.nodes[0].node_id,first.nodes[0].node_id)
+  const { value:edited } = await request(path + '/nodes',200,{ ...replace,caller })
+  assert.deepEqual(edited.nodes.map(n => [n.step_order,n.node_key,n.checkpoint_tier]),
+    [[1,'collect','G0_AUTO'],[2,'review','G1_LIGHT_CONFIRM']])
+  const invalid = [{ checkpoint_tier:'G3' },{ max_data_level:'L0' },{ step_order:0 },{ node_key:'collect' }]
+  for (const change of invalid)
+    await request(path + '/nodes',400,{ caller,method:'PUT',body:{ nodes:[nodes[0],{ ...nodes[1],...change }] } })
+  const agent = await request('/v1/internal/agents',201,{ caller:beta,
+    body:{ agent_key:'remote',display_name:'Remote',role_title:'Sales',adapter_type:'mock_cli' } })
+  const connector = await request('/v1/internal/connectors',201,{ caller:beta,
+    body:{ connector_key:'remote',display_name:'Remote',connector_type:'oa' } })
+  for (const ref of [{ assigned_agent_id:agent.value.agent_id },{ connector_id:connector.value.connector_id }])
+    await request(path + '/nodes',404,{ caller,method:'PUT',body:{ nodes:[nodes[0],{ ...nodes[1],...ref }] } })
+  await request(path + '/runs',404,{ caller,body:{ room_id:'missing' } })
+  const unsafe = { nested:[{ password:'example' }] }, unsafeText = { nested:[{ note:'密码样例' }] }
+  for (const [url,method,body] of [[workflows,'POST',{ ...flow('unsafe',nodes),...unsafe }],
+    [path,'PATCH',{ ...patch.body,...unsafe }],[path + '/nodes','PUT',{ nodes:[{ ...nodes[0],...unsafe }] }],
+    [path + '/runs','POST',{ input_payload:unsafe }],[path + '/runs','POST',{ input_payload:unsafeText }],
+    [templates + '/sales_quote_approval/apply','POST',unsafeText]]) {
+    const denied = await request(url,400,{ caller,method,body })
+    assert.equal(denied.value.code,'secret_field_forbidden')
+    assert.doesNotMatch(denied.text,/example|密码样例/)
+  }
+  const detail = (await request(path,200,{ caller:outsider })).value
+  assert.deepEqual(detail.nodes,edited.nodes)
+  assert.deepEqual(detail.recent_runs,[])
+  const list = (await request(workflows,200,{ caller:outsider })).value
+  assert.equal(list.can_manage,false)
+  assert.ok(list.workflows.some(w => w.workflow_id === first.workflow_id && w.nodes.length === 2))
+  assert.ok(!(await request(workflows,200,{ caller:beta })).value.workflows.some(w => w.workflow_id === first.workflow_id))
+})
+
+const decideStep = (id,caller,decision = 'approve',status = 200) =>
+  request(checkpoints + '/' + id + '/decide',status,{ caller,body:{ decision,decision_note:'已核对' } })
+const readRun = async id => (await request(workflowRuns + '/' + id,200,{ caller:outsider })).value
+
+test('R9 industry templates create runnable resources once per tenant and preserve local edits', async () => {
+  const caller = managerR7
+  const { value:catalog } = await request(templates,200,{ caller:outsider })
+  assert.equal(catalog.can_manage,false)
+  assert.equal((await request(templates,200,{ caller })).value.can_manage,true)
+  await request(templates + '/missing/apply',404,{ caller,body:{} })
+  const tiers = { sales_quote_approval:'G2_STRICT_SOD',external_customer_group_watch:'G1_LIGHT_CONFIRM',
+    datacenter_solution_review:'G1_LIGHT_CONFIRM' }
+  for (const [key,tier] of Object.entries(tiers)) {
+    const template = catalog.templates.find(t => t.template_key === key)
+    assert.ok(template?.display_name && template.description && template.industry_tag)
+    assert.ok(template.agents.length && template.connectors.length)
+    assert.deepEqual(template.nodes.map(n => n.checkpoint_tier),['G0_AUTO','G0_AUTO',tier])
+    const path = templates + '/' + key + '/apply'
+    await forbidden(path,{ body:{} })
+    const { value:first } = await request(path,201,{ caller,body:{} })
+    assert.equal(first.template_key,key)
+    assert.equal(first.idempotent_reused,false)
+    assert.deepEqual(first.created_counts,{ workflows:1,nodes:3,agents:1,connectors:1 })
+    assert.equal(first.agents.length,template.agents.length)
+    assert.equal(first.connectors.length,template.connectors.length)
+    assert.ok(first.connectors.every(c => c.mode === 'mock'))
+    assert.deepEqual(first.nodes.map(n => n.checkpoint_tier),['G0_AUTO','G0_AUTO',tier])
+    for (const n of first.nodes) {
+      assert.ok(n.assigned_agent_id && first.agents.some(a => a.agent_id === n.assigned_agent_id))
+      assert.ok(n.connector_id && first.connectors.some(c => c.connector_id === n.connector_id))
+    }
+    const url = workflows + '/' + first.workflow.workflow_id
+    await request(url,404,{ caller:beta })
+    await request(url,200,{ caller,method:'PATCH',body:{ display_name:'本地流程' } })
+    const { value:again } = await request(path,200,{ caller:tenantAdmin,body:{} })
+    assert.equal(again.idempotent_reused,true)
+    assert.deepEqual(again.created_counts,{ workflows:0,nodes:0,agents:0,connectors:0 })
+    assert.equal(again.workflow.workflow_id,first.workflow.workflow_id)
+    assert.deepEqual(again.nodes.map(n => n.node_id),first.nodes.map(n => n.node_id))
+    const detail = (await request(url,200,{ caller:outsider })).value
+    assert.equal(detail.display_name,'本地流程')
+    assert.deepEqual(detail.nodes,first.nodes)
+    const { value:run } = await request(url + '/runs',201,{ caller,body:{} })
+    assert.equal(run.simulated_only,true)
+    assert.deepEqual(run.node_runs.map(n => n.status),['succeeded','succeeded','waiting_checkpoint'])
+    const approved = await decideStep(run.node_runs[2].checkpoint_id,tenantAdmin)
+    assert.equal(approved.value.workflow_run.status,'completed')
+  }
+})
+
+test('R9 all-G0 runs finish synchronously in step order without human intervention', async () => {
+  const caller = managerR7
+  const nodes = [{ ...step('archive'),step_order:20 },{ ...step('read'),step_order:10 }]
+  const { value:w } = await request(workflows,201,{ caller,body:flow('auto',nodes) })
+  const { value:run } = await request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,body:{} })
+  assert.equal(run.status,'completed')
+  assert.ok(run.completed_at)
+  const saved = await readRun(run.run_id)
+  assert.deepEqual(saved.node_runs.map(n => [n.step_order,n.status,n.boundary_decision]),
+    [[10,'succeeded','allow'],[20,'succeeded','allow']])
+  assert.ok(saved.node_runs.every(n => n.checkpoint_status !== 'pending'))
+})
+
+test('R9 approval resumes once, preserving the original requester across G1 and G2', async () => {
+  const caller = managerR7, room_id = 'workflow-room'
+  await db.tx('t_alpha',c => c.query("INSERT INTO pcx.room VALUES ('t_alpha',$1,'reviewer',$1)",[room_id]),'app')
+  const nodes = [step('draft'),step('confirm','G1_LIGHT_CONFIRM'),step('release','G2_STRICT_SOD'),step('finish')]
+  const { value:w } = await request(workflows,201,{ caller,body:flow('sequence',nodes) })
+  const url = workflows + '/' + w.workflow_id
+  const { value:run } = await request(url + '/runs',201,{ caller,body:{ room_id,input_payload:{ note:'跟进材料' } } })
+  assert.equal(run.workflow_id,w.workflow_id)
+  assert.equal(run.status,'waiting_checkpoint')
+  assert.equal(run.current_step_order,2)
+  assert.deepEqual(run.node_runs.slice(0,2).map(n => n.status),['succeeded','waiting_checkpoint'])
+  assert.equal(run.node_runs[1].checkpoint_status,'pending')
+  assert.equal(run.node_runs.length,2)
+  const visible = await readRun(run.run_id)
+  assert.ok(visible.node_runs.every(n => !Object.hasOwn(n,'output_preview')))
+  assert.doesNotMatch(JSON.stringify((await request(workflowRuns,200,{ caller:outsider })).value),/跟进材料/)
+  assert.match(JSON.stringify(run.node_runs[1].output_preview),/跟进材料/)
+  const light = run.node_runs[1].checkpoint_id
+  assert.ok(light)
+  // Checkpoint text and evidence alone cannot authorize a workflow transition.
+  const { value:unlinked } = await request(checkpoints,201,{ caller,body:{
+    action_type:'workflow_node:confirm',risk_tier:'G1_LIGHT_CONFIRM',reason_summary:'独立复核',
+    evidence_payload:{ workflow_id:w.workflow_id,run_id:run.run_id,node_id:w.nodes[1].node_id }
+  } })
+  const { value:independent } = await decideStep(unlinked.checkpoint_id,tenantAdmin)
+  assert.equal(independent.status,'approved')
+  assert.ok(!Object.hasOwn(independent,'workflow_run'))
+  assert.equal((await readRun(run.run_id)).current_step_order,2)
+  await request(url + '/nodes',409,{ caller,method:'PUT',body:{ nodes:[step('bypass')] } })
+  await request(url,409,{ caller,method:'PATCH',body:{ nodes:[step('bypass')] } })
+  await request(workflowRuns + '/' + run.run_id,404,{ caller:beta })
+  assert.ok(!(await request(workflowRuns,200,{ caller:beta })).value.runs.some(r => r.run_id === run.run_id))
+  const waiting = async () => (await request(checkpoints + '?status=pending&room_id=' + room_id,200,{ caller })).value.checkpoints
+  const inbox = async () => (await request('/v1/internal/inbox/needs-you',200,{ caller:tenantAdmin })).value.checkpoints
+  assert.deepEqual((await waiting()).map(row => row.checkpoint_id),[light])
+  assert.ok((await inbox()).some(row => row.checkpoint_id === light && row.risk_tier === 'G1_LIGHT_CONFIRM'))
+  assert.deepEqual((await request('/v1/internal/needs-you',200,{ caller:tenantAdmin })).value.checkpoints,await inbox())
+  await decideStep(light,beta,'approve',404)
+  await decideStep(light,outsider,'approve',403)
+  const { value:confirmed } = await decideStep(light,tenantAdmin)
+  assert.equal(confirmed.status,'approved')
+  assert.equal(confirmed.workflow_run.status,'waiting_checkpoint')
+  assert.equal(confirmed.workflow_run.current_step_order,3)
+  await decideStep(light,tenantAdmin,'approve',409)
+  const next = (await request(workflowRuns + '/' + run.run_id,200,{ caller })).value
+  assert.ok(Date.parse(next.node_runs[1].finished_at) >= Date.parse(confirmed.decided_at))
+  assert.ok(Date.parse(next.node_runs[2].started_at) >= Date.parse(confirmed.decided_at))
+  assert.equal(next.node_runs[1].status,'succeeded')
+  assert.equal(next.node_runs[1].checkpoint_status,'approved')
+  const strict = next.node_runs[2].checkpoint_id
+  assert.ok(strict && strict !== light)
+  const pending = await waiting()
+  assert.deepEqual(pending.map(row => row.checkpoint_id),[strict])
+  assert.equal(pending[0].requested_by,'reviewer')
+  assert.equal(pending[0].risk_tier,'G2_STRICT_SOD')
+  assert.equal(pending[0].action_type,'workflow_node:release')
+  const evidence = pending[0].evidence_payload
+  const expected = { workflow_id:w.workflow_id,workflow_key:'sequence',run_id:run.run_id,node_id:w.nodes[2].node_id,
+    node_key:'release',step_order:3,skill_key:'release',max_data_level:'L3_CONFIDENTIAL',boundary_decision:'allow',
+    output_preview:next.node_runs[2].output_preview }
+  for (const [field,value] of Object.entries(expected)) assert.deepEqual(evidence[field],value,field)
+  assert.equal((await decideStep(strict,caller,'approve',403)).value.code,'SELF_APPROVAL_FORBIDDEN')
+  assert.equal((await decideStep(strict,worker,'approve',403)).value.code,'AGENT_APPROVAL_FORBIDDEN')
+  assert.equal((await readRun(run.run_id)).status,'waiting_checkpoint')
+  const { value:approved } = await decideStep(strict,tenantAdmin)
+  assert.equal(approved.workflow_run.status,'completed')
+  const done = await readRun(run.run_id)
+  assert.equal(done.status,'completed')
+  assert.deepEqual(done.node_runs.map(n => n.status),Array(4).fill('succeeded'))
+  assert.deepEqual(done.node_runs.map(n => n.node_id),w.nodes.map(n => n.node_id))
+  assert.ok(!(await inbox()).some(row => [strict,light].includes(row.checkpoint_id)))
+  const detail = (await request(url,200,{ caller:outsider })).value
+  assert.equal(detail.recent_runs[0].run_id,run.run_id)
+  const latest = (await request(workflows,200,{ caller })).value.workflows.find(row => row.workflow_id === w.workflow_id)
+  assert.equal(latest.latest_run.status,'completed')
+  assert.ok((await request(workflowRuns,200,{ caller })).value.runs.some(row => row.run_id === done.run_id))
+})
+
+test('R9 rejected checkpoints stop downstream work and cannot be reopened', async () => {
+  const caller = tenantAdmin, nodes = [step('confirm','G1_LIGHT_CONFIRM'),step('publish','G2_STRICT_SOD')]
+  const { value:w } = await request(workflows,201,{ caller,body:flow('hold',nodes) })
+  const { value:run } = await request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,body:{} })
+  const checkpoint = run.node_runs[0].checkpoint_id
+  const { value:decision } = await decideStep(checkpoint,caller,'reject')
+  assert.equal(decision.status,'rejected')
+  assert.equal(decision.workflow_run.status,'rejected')
+  await decideStep(checkpoint,managerR7,'approve',409)
+  const stopped = await readRun(run.run_id)
+  assert.equal(stopped.status,'rejected')
+  assert.equal(stopped.node_runs[0].status,'rejected')
+  assert.equal(stopped.node_runs[0].checkpoint_status,'rejected')
+  assert.equal(stopped.node_runs.length,1)
+})
+
+test('R9 skill policies redact previews and checkpoint evidence or block before creating a checkpoint', async () => {
+  const caller = managerR7, node = step('dispatch','G1_LIGHT_CONFIRM')
+  const { value:w } = await request(workflows,201,{ caller,body:flow('outbound',[node]) })
+  const run = () => request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,
+    body:{ input_payload:{ rows:[{ title:'客户材料',phone:'omit-this',cost_fen:656321,text:'底价 656321' }] } } })
+  const policy = { ...boundary,scope_ref:node.skill_key }
+  await govern({ ...policy,block_on_violation:false })
+  const { value:waiting,text } = await run()
+  assert.equal(waiting.status,'waiting_checkpoint')
+  assert.ok(!Object.hasOwn(waiting,'input_payload'))
+  const [redacted] = waiting.node_runs
+  assert.equal(redacted.data_level_detected,'L3_CONFIDENTIAL')
+  assert.equal(redacted.boundary_decision,'redact')
+  assert.match(JSON.stringify(redacted.output_preview),/客户材料/)
+  assert.doesNotMatch(text,/656321|omit-this/)
+  const { rows:[checkpoint] } = await db.admin.query(
+    'SELECT evidence_payload FROM pcx.human_checkpoint WHERE checkpoint_id=$1',[redacted.checkpoint_id])
+  assert.match(JSON.stringify(checkpoint.evidence_payload),/客户材料/)
+  assert.doesNotMatch(JSON.stringify(checkpoint.evidence_payload),/656321|omit-this/)
+  const approved = await decideStep(redacted.checkpoint_id,caller)
+  assert.equal(approved.value.workflow_run.status,'completed')
+  await govern(policy)
+  const blocked = await run()
+  assert.equal(blocked.value.status,'blocked')
+  assert.equal(blocked.value.node_runs[0].status,'blocked')
+  assert.equal(blocked.value.node_runs[0].boundary_decision,'block')
+  assert.equal(blocked.value.node_runs[0].checkpoint_id,null)
+  assert.doesNotMatch(blocked.text,/656321|omit-this/)
+  const { rows } = await db.admin.query(`SELECT r.input_payload,n.output_preview FROM pcx.workflow_run r
+    JOIN pcx.workflow_node_run n USING (tenant_id,run_id) WHERE r.tenant_id='t_alpha' AND r.workflow_id=$1`,[w.workflow_id])
+  assert.equal(rows.length,2)
+  assert.doesNotMatch(JSON.stringify(rows),/656321|omit-this/)
+  const audit = await auditR7(blocked.value.run_id)
+  assert.ok(audit.length)
+  assert.doesNotMatch(JSON.stringify(audit),/656321|omit-this/)
+})
+
+test('R9 resumption checks a newly tightened policy against the original data level', async () => {
+  const caller = managerR7
+  const nodes = [step('review','G1_LIGHT_CONFIRM'),step('transfer')]
+  const { value:w } = await request(workflows,201,{ caller,body:flow('policy-change',nodes) })
+  const policy = { ...boundary,scope_ref:'transfer' }
+  await govern({ ...policy,max_outbound_level:'L3_CONFIDENTIAL' })
+  const { value:run } = await request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,
+    body:{ input_payload:{ details:'底价 483211' } } })
+  assert.equal(run.status,'waiting_checkpoint')
+  await govern(policy)
+  const decision = await decideStep(run.node_runs[0].checkpoint_id,tenantAdmin)
+  assert.equal(decision.value.status,'approved')
+  assert.equal(decision.value.workflow_run.status,'blocked')
+  const saved = await readRun(run.run_id)
+  assert.deepEqual(saved.node_runs.map(n => n.status),['succeeded','blocked'])
+  assert.equal(saved.node_runs[1].boundary_decision,'block')
+  assert.equal(saved.node_runs[1].data_level_detected,'L3_CONFIDENTIAL')
+  assert.doesNotMatch(decision.text + JSON.stringify(saved),/483211/)
+})
+
+test('R9 an existing workflow key cannot silently substitute unrelated steps for a template', async () => {
+  const caller = beta
+  const name = 'datacenter_solution_review'
+  const { value:custom } = await request(workflows,201,{ caller,body:flow(name,[step('different')]) })
+  const before = await request(readiness,200,{ caller })
+  await request(templates + '/' + name + '/apply',409,{ caller,body:{} })
+  assert.deepEqual((await request(readiness,200,{ caller })).value,before.value)
+  assert.deepEqual((await request(workflows + '/' + custom.workflow_id,200,{ caller })).value.nodes,custom.nodes)
+  await db.tx('t_beta',c => c.query('DELETE FROM pcx.business_workflow WHERE workflow_id=$1',[custom.workflow_id]),'app')
+})
+
+test('R9 conflicting mock resource keys never repurpose a live connector or an unrelated bot', async () => {
+  const caller = beta
+  const { value:{ templates:catalog } } = await request(templates,200,{ caller })
+  const customer = catalog.find(t => t.template_key === 'external_customer_group_watch')
+  const review = catalog.find(t => t.template_key === 'datacenter_solution_review')
+  await request('/v1/internal/connectors',201,{ caller,body:{ ...customer.connectors[0],mode:'live' } })
+  await request('/v1/internal/agents',201,{ caller,body:{ ...review.agents[0],adapter_type:'codex' } })
+  const before = await request(readiness,200,{ caller })
+  for (const t of [customer,review])
+    await request(templates + '/' + t.template_key + '/apply',409,{ caller,body:{} })
+  assert.deepEqual((await request(readiness,200,{ caller })).value,before.value)
+})
+
+test('R9 replacing a finished definition retains the exact earlier run and executes only the new steps', async () => {
+  const caller = managerR7, node = step('intake')
+  const { value:w } = await request(workflows,201,{ caller,body:flow('revisions',[node,step('archive')]) })
+  const path = workflows + '/' + w.workflow_id
+  const { value:first } = await request(path + '/runs',201,{ caller,body:{} })
+  const { value:revised } = await request(path,200,{ caller,method:'PATCH',body:{
+    display_name:'仅做采集',nodes:[{ ...node,skill_key:'read_only' }] } })
+  assert.equal(revised.nodes.length,1)
+  assert.notEqual(revised.nodes[0].node_id,w.nodes[0].node_id)
+  const { value:second } = await request(path + '/runs',201,{ caller,body:{} })
+  assert.deepEqual(second.node_runs.map(n => n.node_id),[revised.nodes[0].node_id])
+  assert.deepEqual((await readRun(first.run_id)).node_runs,first.node_runs)
+  const { value:third } = await request(path + '/nodes',200,{ caller,method:'PUT',body:{ nodes:[
+    { ...node,step_order:2147483647 }] } })
+  assert.deepEqual(third.nodes.map(n => n.step_order),[2147483647])
+  const { value:detail } = await request(path,200,{ caller })
+  assert.deepEqual(detail.nodes,third.nodes)
+  assert.deepEqual(detail.recent_runs.map(r => r.run_id),[second.run_id,first.run_id])
+})
+
+test('R9 room, bot, channel and MCP policies all apply to the simulated node', async () => {
+  const caller = tenantAdmin, room_id = 'scope-room'
+  await db.tx('t_alpha',c => c.query("INSERT INTO pcx.room VALUES ('t_alpha',$1,'owner',$1)",[room_id]),'app')
+  const { value:agent } = await request('/v1/internal/agents',201,{ caller,body:{
+    agent_key:'power_assistant',display_name:'评审助手',role_title:'架构师',adapter_type:'mock_cli'
+  } })
+  const { value:connector } = await request('/v1/internal/connectors',201,{ caller,body:{
+    connector_key:'power_library',connector_type:'mcp',display_name:'供电文档',
+    config_safe:{ allowed_tools:['docs.lookup'],max_data_level:'L2_INTERNAL' }
+  } })
+  const { value:w } = await request(workflows,201,{ caller,body:flow('policy-scopes',[
+    { ...step('docs.lookup'),assigned_agent_id:agent.agent_id,connector_id:connector.connector_id }
+  ]) })
+  for (const [scope_type,scope_ref,field] of [
+    ['room',room_id,'address'],['agent',agent.agent_key,'contact'],
+    ['connector',connector.connector_id,'number'],['mcp',connector.connector_key,'link']
+  ]) await govern({ ...boundary,scope_type,scope_ref,max_outbound_level:'L3_CONFIDENTIAL',
+    redaction_fields:[field],block_on_violation:false },200,caller)
+  const run = input_payload => request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,body:{ room_id,input_payload } })
+  const { value:safe } = await run({ fields:{ contact:1,address:2,number:3,link:4,visible:5 } })
+  assert.ok(safe.simulated_only && safe.simulated)
+  assert.equal(safe.status,'completed')
+  assert.equal(safe.node_runs[0].boundary_decision,'redact')
+  assert.deepEqual(safe.node_runs[0].output_preview,{ fields:{ visible:5 } })
+  await govern({ ...boundary,scope_type:'mcp',scope_ref:'docs.lookup',max_outbound_level:'L3_CONFIDENTIAL' },200,caller)
+  const { value:limited } = await run({ text:'成本 439' })
+  assert.equal(limited.status,'blocked')
+  assert.equal(limited.node_runs[0].data_level_detected,'L3_CONFIDENTIAL')
+  assert.equal(limited.node_runs[0].boundary_decision,'block')
+  assert.doesNotMatch(JSON.stringify(limited.node_runs[0].output_preview),/439/)
+})

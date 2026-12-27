@@ -27,10 +27,15 @@ export function boundaryOptions({ max_outbound_level = 'L2_INTERNAL',redaction_f
 }
 
 // Inspect the original values even inside removed subtrees. Only fixed rule names enter diagnostics.
-export function previewBoundary({ text = '',payload = null }, policy = {}) {
+export function previewBoundary({ text = '',payload = null }, policy = {}, priorLevel = levels[0]) {
   const policies = (Array.isArray(policy) ? policy : [policy]).map(boundaryOptions)
   const strip = new Set(policies.flatMap(p => p.redaction_fields))
   const hits = new Set(), matches = new Set(), removed = new Set()
+  // Workflow continuations retain the classification, never the removed values.
+  if (priorLevel !== levels[0]) {
+    hits.add(dataLevel(priorLevel))
+    matches.add('prior_classification')
+  }
   function classify(value, key = false) {
     const ranks = []
     const normalized = value.normalize('NFKC')

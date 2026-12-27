@@ -12,7 +12,8 @@ for (const node of document.querySelectorAll('[id]')) node.dataset.testid = node
 const form = document.querySelector('form')
 form.onsubmit = e => e.preventDefault()
 for (const button of form.querySelectorAll('button')) button.type = 'button'
-const panels = ['collab','agents','connectors','directory','room','tasks','quote','register','audit','data-boundaries','checkpoints']
+const panels = ['collab','agents','connectors','workflows','directory','room','tasks','quote','register','audit','data-boundaries','checkpoints']
+const panelIds = { workflows:'view-workflows',audit:'audit-panel',register:'register-panel' }
 const rightPanels = { execution:'execution-panel',permissions:'room-info',whiteboard:'whiteboard-panel',feishu:'feishu-panel',receipts:'receipts-panel' }
 function rightTab(name) {
   for (const [key,panel] of Object.entries(rightPanels)) {
@@ -22,10 +23,10 @@ function rightTab(name) {
 }
 for (const key of Object.keys(rightPanels)) $('right-tab-' + key).onclick = () => rightTab(key)
 function tab(name) {
-  document.querySelector('main').classList.toggle('studio',['agents','connectors','data-boundaries','checkpoints'].includes(name))
+  document.querySelector('main').classList.toggle('studio',['agents','connectors','workflows','data-boundaries','checkpoints'].includes(name))
   rightTab(name === 'collab' ? 'permissions' : 'receipts')
   for (const item of panels) {
-    $(['audit','register'].includes(item) ? item + '-panel' : item).hidden = item !== name
+    $(panelIds[item] || item).hidden = item !== name
     $('nav-' + item).setAttribute('aria-current', String(item === name))
   }
 }
@@ -53,7 +54,11 @@ async function request(url, body, { auth = bearer, etag, idem, scope, background
   const res = await fetch(url, { method: method ?? (body ? 'POST' : 'GET'), headers, body: JSON.stringify(body) })
   const data = await res.json()
   if (!background) lastStatus = res.status
-  if (!res.ok) throw Object.assign(new Error(data.code + ' · ' + data.reason), { code: data.code })
+  if (!res.ok) {
+    const workflowRequest = url.startsWith('/v1/internal/workflow') || url === '/v1/internal/onboarding/readiness'
+    const message = workflowRequest ? workflowError(data.code) : data.code + ' · ' + data.reason
+    throw Object.assign(new Error(message),{ code:data.code })
+  }
   if (data.trace_id) $('trace').value = data.trace_id
   return { data, etag: res.headers.get('ETag') }
 }
@@ -122,6 +127,7 @@ function reset() {
   form.reset()
   $('tenant').value = selected
   selectedRoom = mock = undefined
+  selectedWorkflowId = undefined
   rooms.clear()
   frozenTags.clear()
   manifest = diff = plan = room = task = assignee = undefined
@@ -140,6 +146,7 @@ function switchSession() {
     for (const name of ['agent-summary','agent-tree','agent-list','agent-parent','connector-summary','connector-grid','dispatch-preview'])
       $(name).replaceChildren()
     clearGovernance()
+    clearWorkflows()
     $('agent-editor').disabled = $('connector-editor').disabled = true
     tenant = value('tenant')
     $('compose').value = $('room-search').value = ''
@@ -153,6 +160,7 @@ function switchSession() {
     for (const view of ['agents','connectors']) if (!$(view).hidden) await loadStudio(view)
     if (!$('data-boundaries').hidden) await loadBoundaries()
     if (!$('checkpoints').hidden) await loadCheckpoints()
+    if (!$('view-workflows').hidden) await loadWorkflows()
     return tenant + ' / ' + actor
   })
 }
@@ -524,18 +532,23 @@ function renderTimeline(timeline) {
 
 // The inbox is global. Poll timeline and shared progress only while visible.
 async function pollRoom() {
-  const room = selectedRoom, identity = bearer
+  const room = selectedRoom, identity = bearer, previousRun = workflowRun, version = seq
   try {
     if (!identity || !employee() || document.hidden || form.inert) return
     const background = url => request(url,undefined,{ background:true })
-    const [inbox,timeline,board,execution] = await Promise.all([
+    const [inbox,timeline,board,execution,run] = await Promise.all([
       background('/v1/internal/inbox/needs-you'),
       room && !$('collab').hidden && background(roomPath() + '/messages'),
       room && !$('whiteboard-panel').hidden && background(roomPath() + '/whiteboard'),
-      room && !$('execution-panel').hidden && background(executionPath('execution-runs'))
+      room && !$('execution-panel').hidden && background(executionPath('execution-runs')),
+      !$('view-workflows').hidden && previousRun?.status === 'waiting_checkpoint' &&
+        background(workflowRunPath(previousRun.run_id))
     ])
-    if (identity !== bearer || room !== selectedRoom || form.inert) return
+    if (identity !== bearer || room !== selectedRoom || form.inert || version !== seq) return
     renderInbox(inbox.data)
+    if (run && previousRun === workflowRun && !$('view-workflows').hidden &&
+        (run.data.status !== previousRun.status || run.data.current_step_order !== previousRun.current_step_order))
+      renderPipeline(run.data)
     if (board) renderBoard(board.data.items)
     if (execution && !$('execution-panel').hidden && !$('run-list').contains(document.activeElement))
       renderRuns(execution.data.runs)
@@ -1201,10 +1214,16 @@ function renderCheckpoints(data,compact = false) {
   for (const p of points) {
     const card = element('div',''), tier = p.risk_tier
     card.className = 'studio-card checkpoint'
-    card.append(element('strong',p.action_type),badge(tier,tier.slice(0,2)),
+    card.dataset.checkpoint = p.checkpoint_id
+    const evidence = p.evidence_payload
+    const step = p.action_type.startsWith('workflow_node:') && evidence.run_id && evidence.node_id &&
+      Object.hasOwn(evidence,'output_preview') && Object.hasOwn(levelChoices,evidence.max_data_level)
+    card.append(element('strong',step ? '流程确认' : p.action_type),badge(tier,tier.slice(0,2)),
       badge(checkpointStates[p.status],p.status === 'pending' ? 'warning' : 'neutral'),
-      element('p',p.reason_summary + ' · ' + p.requested_by),
-      element('div','脱敏证据 · ' + JSON.stringify(p.evidence_payload.recipient_preview?.payload ?? {})),
+      element('p',p.reason_summary + ' · ' + p.requested_by))
+    if (step) card.append(element('small','第 ' + evidence.step_order + ' 步 · Skill ' + evidence.skill_key +
+      ' · ' + levelChoices[evidence.max_data_level]))
+    card.append(element('div','脱敏证据 · ' + JSON.stringify(step ? evidence.output_preview : evidence.recipient_preview?.payload ?? {})),
       element('small','不可逆影响 · ' + (p.irreversible_impact || '未说明') + '　回滚 · ' + (p.rollback_hint || '未说明')))
     if (p.status === 'pending') {
       const strict = tier === 'G2_STRICT_SOD'
@@ -1247,10 +1266,13 @@ async function refreshGovernance(compact) {
   await (compact ? loadBoundaries(true) : loadCheckpoints(true))
   if (employee()) renderInbox((await request('/v1/internal/inbox/needs-you',undefined,{ background:true })).data)
 }
-async function openCheckpoints(status = '') {
-  tab('checkpoints')
+function resetCheckpointFilters(status = '') {
   $('checkpoint-status').value = status
   $('checkpoint-risk').value = $('checkpoint-room-filter').value = ''
+}
+async function openCheckpoints(status) {
+  tab('checkpoints')
+  resetCheckpointFilters(status)
   await loadCheckpoints()
 }
 for (const key of ['nav-checkpoints','boundary-all']) bind(key,() => openCheckpoints())
@@ -1262,10 +1284,166 @@ bind('checkpoint-create',async () => {
   const { data } = await request(studioPath('checkpoints'),{ risk_tier:value('checkpoint-tier'),
     action_type:value('checkpoint-action'),reason_summary:value('checkpoint-reason'),evidence_payload,
     room_id:value('checkpoint-room') || null,irreversible_impact:value('checkpoint-impact'),rollback_hint:value('checkpoint-rollback') })
-  $('checkpoint-status').value = $('checkpoint-risk').value = $('checkpoint-room-filter').value = ''
+  resetCheckpointFilters()
   for (const node of $('checkpoint-editor').querySelectorAll('input,textarea')) node.value = node.defaultValue
   await refreshGovernance(false)
   return checkpointStates[data.status]
+})
+
+let selectedWorkflowId, workflow, workflowRun, canManageWorkflows = false
+const workflowRunPath = ref => studioPath('workflow-runs/') + encodeURIComponent(ref)
+const runLabels = { running:'运行中',waiting_checkpoint:'等待人工确认',completed:'已完成',
+  rejected:'已驳回',blocked:'越级阻断',failed:'运行失败' }
+
+function workflowError(code) {
+  const messages = {
+    template_agent_conflict:'模板标识已被其他助手使用，请在助手管理中核对执行适配器。',
+    template_connector_conflict:'模板标识已被其他通道使用，请在统一连接器中核对类型和模拟模式。',
+    template_workflow_conflict:'已有同名流程绑定了其他助手或通道。已保留原流程，请先核对配置。',
+    management_required:'请切换到管理员或目录复核人视角后再试。',
+    workflow_has_no_nodes:'请先为流程配置节点。',
+    workflow_not_active:'该流程当前无法运行，请选择已启用的流程。'
+  }
+  return messages[code] || '暂时无法加载流程，请刷新页面后重试。'
+}
+
+function clearWorkflows() {
+  workflow = workflowRun = undefined
+  canManageWorkflows = false
+  $('workflow-content').hidden = $('workflow-checkpoint').hidden = $('workflow-run').disabled = true
+  $('workflow-progress').value = 0
+  for (const key of ['notice','ready-count','checks','templates','select','run-state','pipeline'])
+    $('workflow-' + key).replaceChildren()
+}
+
+function renderReadiness(data,template) {
+  const { ready_count,total_count,items,simulation_notice } = data
+  show('workflow-notice',simulation_notice)
+  $('workflow-progress').max = total_count
+  $('workflow-progress').value = ready_count
+  show('workflow-ready-count',ready_count + '/' + total_count + ' 已就绪')
+  $('workflow-checks').replaceChildren()
+  for (const item of items) {
+    const setup = !item.ready && item.action_view === 'workflows' && canManageWorkflows && template
+    const button = element('button','','workflow-check-' + item.key)
+    button.type = 'button'
+    button.className = item.ready ? 'ready' : 'warning'
+    button.title = setup ? '一键初始化 · ' + template.display_name :
+      [item.status_text,item.ready ? '' : item.fix_hint,item.action_label].filter(Boolean).join(' · ')
+    button.append(element('span',(item.ready ? '✓ ' : '○ ') + item.label),
+      element('small',setup ? button.title : (item.ready ? item.status_text : item.action_label) + ' →'))
+    button.onclick = () => {
+      if (setup) return perform('一键初始化',() => applyTemplate(template))
+      if (item.action_view === 'workflows') {
+        if (workflow) $('workflow-select').focus()
+        else $('workflow-templates').scrollIntoView({ block:'center' })
+      } else if (panels.includes(item.action_view)) $('nav-' + item.action_view).click()
+    }
+    $('workflow-checks').append(button)
+  }
+}
+
+async function applyTemplate(template) {
+  const path = studioPath('workflow-templates/') + encodeURIComponent(template.template_key) + '/apply'
+  const { data } = await request(path,{})
+  await loadWorkflows(data.workflow.workflow_id,true)
+  return template.display_name + (data.idempotent_reused ? ' · 已复用现有配置' : ' · 已初始化')
+}
+
+function renderTemplates(templates,workflows) {
+  $('workflow-templates').replaceChildren()
+  for (const t of templates) {
+    const key = t.template_key, card = element('div','','workflow-template-' + key)
+    const applied = workflows.find(w => w.workflow_key === key)
+    const selected = applied && applied.workflow_id === selectedWorkflowId
+    card.className = 'studio-card' + (selected ? ' selected' : '')
+    const apply = control('一键初始化','workflow-apply-' + key,() => applyTemplate(t))
+    apply.disabled = !canManageWorkflows
+    const actions = line(t.nodes.length + ' 个节点')
+    if (applied) actions.append(badge(selected ? '当前流程' : '已初始化','ready'))
+    actions.append(apply)
+    card.append(element('strong',t.display_name),badge(t.industry_tag,'agent'),element('p',t.description),actions)
+    $('workflow-templates').append(card)
+  }
+}
+
+function renderPipeline(run) {
+  workflowRun = run
+  const waiting = run?.status === 'waiting_checkpoint'
+  const unavailable = !workflow ? '请先初始化行业模板' : workflow.status === 'archived' ? '已归档，请选择其他流程' :
+    workflow.status === 'draft' ? '草稿，请先启用流程' : !workflow.nodes.length ? '请先配置流程节点' : ''
+  $('workflow-checkpoint').hidden = !waiting
+  $('workflow-run').disabled = !!unavailable || !canManageWorkflows || waiting || run?.status === 'running'
+  const revised = run && !run.node_runs.some(result => workflow.nodes.some(n => n.node_id === result.node_id))
+  const summary = unavailable || (revised ? '流程已更新，待执行' : run ? runLabels[run.status] : '待执行')
+  show('workflow-run-state',summary + (canManageWorkflows ? '' : ' · 只读，需管理员或复核人运行'))
+  $('workflow-pipeline').replaceChildren()
+  for (const node of workflow?.nodes || []) {
+    const result = run?.node_runs.find(r => r.node_id === node.node_id)
+    const state = result?.status || 'pending'
+    const status = state === 'pending' ? '待执行' : state === 'succeeded' ?
+      (result.checkpoint_status === 'approved' ? '已人工通过' : '已自动通过') : runLabels[state]
+    const card = element('li','','workflow-step-' + node.step_order)
+    card.className = 'studio-card'
+    card.dataset.state = state
+    const title = element('strong',node.title)
+    title.prepend(element('span',String(node.step_order).padStart(2,'0')))
+    const level = node.max_data_level, tier = node.checkpoint_tier
+    const channel = channelNames[node.connector_type] || node.connector_type
+    const connector = element('small',node.connector_name || '未绑定连接器')
+    if (channel) connector.prepend(badge(channel,''))
+    const badges = element('div','')
+    badges.className = 'row'
+    badges.append(badge(levelChoices[level],level.slice(0,2)),badge(tierChoices[tier],tier.slice(0,2)))
+    if (result?.boundary_decision === 'redact') badges.append(badge('已脱敏','neutral'))
+    card.append(title,element('small',[node.agent_name || '未指定 Bot',node.assigned_role].filter(Boolean).join(' / ')),
+      element('code','Skill · ' + node.skill_key),connector,badges,element('div',status))
+    $('workflow-pipeline').append(card)
+  }
+}
+
+async function loadWorkflows(preferred = selectedWorkflowId, background = false) {
+  if (!employee()) return show('workflow-notice','请切换到员工视角查看流程。')
+  const get = async path => (await request(path,undefined,{ background })).data
+  const [catalog,library,readiness] = await Promise.all(
+    ['workflows','workflow-templates','onboarding/readiness'].map(view => get(studioPath(view))))
+  const selected = catalog.workflows.find(w => w.workflow_id === preferred) || catalog.workflows[0]
+  const run = selected?.latest_run && await get(workflowRunPath(selected.latest_run.run_id))
+  workflow = selected
+  selectedWorkflowId = selected?.workflow_id
+  canManageWorkflows = catalog.can_manage
+  $('workflow-select').replaceChildren(...catalog.workflows.map(w => option(w.display_name,w.workflow_id)))
+  $('workflow-select').hidden = !selected
+  $('workflow-select').value = selectedWorkflowId || ''
+  renderReadiness(readiness,library.templates[0])
+  renderTemplates(library.templates,catalog.workflows)
+  renderPipeline(run)
+  $('workflow-content').hidden = false
+}
+
+bind('nav-workflows',async () => {
+  tab('workflows')
+  await loadWorkflows()
+})
+$('workflow-select').onchange = () => perform('切换流程',async () => {
+  try { await loadWorkflows(value('workflow-select')) }
+  finally { $('workflow-select').value = selectedWorkflowId }
+})
+bind('workflow-run',async () => {
+  const { data } = await request(studioPath('workflows/') + encodeURIComponent(selectedWorkflowId) + '/runs',{})
+  renderPipeline(data)
+  resetCheckpointFilters(data.status === 'waiting_checkpoint' ? 'pending' : '')
+  await refreshGovernance(false)
+  return workflow.display_name + ' · ' + runLabels[data.status]
+})
+bind('workflow-checkpoint',async () => {
+  const pending = workflowRun.node_runs.find(r => r.status === 'waiting_checkpoint')
+  await openCheckpoints('pending')
+  const card = [...$('checkpoint-list').children].find(node => node.dataset.checkpoint === pending?.checkpoint_id)
+  if (card) requestAnimationFrame(() => {
+    card.scrollIntoView({ block:'center' })
+    card.querySelector('input')?.focus()
+  })
 })
 
 switchSession()

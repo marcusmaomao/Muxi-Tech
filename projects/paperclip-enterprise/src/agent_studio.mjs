@@ -51,7 +51,7 @@ function roster(rows) {
   return { agents,org_tree,summary }
 }
 
-async function saveAgent(c, ctx, current) {
+export async function saveAgent(c, ctx, current) {
   const { tenant_id,body,person_id } = ctx
   const id = current?.agent_id ?? randomUUID()
   const data = { reports_to_agent_id:null,system_prompt:'',monthly_budget_fen:0,permission_profile:{},
@@ -80,7 +80,7 @@ async function saveAgent(c, ctx, current) {
   return agent(result.rows[0])
 }
 
-async function saveConnector(c, ctx, current) {
+export async function saveConnector(c, ctx, current) {
   const { tenant_id,body,person_id } = ctx
   const { display_name,mode,config_safe,redaction_policy } = { mode:'mock',config_safe:{},...current,...body }
   const type = current?.connector_type ?? body.connector_type

@@ -1,3 +1,4 @@
+import { resumeWorkflow } from './workflow_runs.mjs'
 import { authorize } from './collab.mjs'
 import { hasRole } from './auth.mjs'
 import { randomUUID } from 'node:crypto'
@@ -100,5 +101,6 @@ export async function checkpointRequest(c, ctx, params) {
   [tenant_id,resource,decision === 'approve' ? 'approved' : 'rejected',ctx.person_id,decision_note])
   if (!row) fail(409,'checkpoint_already_decided')
   await auditBoundary(c,ctx,resource,row.status,{ risk_tier:row.risk_tier })
-  return { status:200,body:row }
+  const workflow_run = await resumeWorkflow(c,ctx,row)
+  return { status:200,body:workflow_run ? { ...row,workflow_run } : row }
 }

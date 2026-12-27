@@ -304,3 +304,83 @@ test('R8 delimiters cannot leak credential continuations or the tail of a price'
   for (const key of ['pwd','access_key','accessKey','passphrase'])
     assert.throws(() => rejectSecrets({ [key]:'example' }),{ status:400 })
 })
+
+test('R9 templates bind three ordered steps to mock resources and independent review tiers', async () => {
+  const { workflowTemplates,validateNodes } = await import('../src/workflows.mjs')
+  const expected = {
+    sales_quote_approval:['销售报价与底价审批流','G2_STRICT_SOD'],
+    external_customer_group_watch:['外部客户群报价跟单流','G1_LIGHT_CONFIRM'],
+    datacenter_solution_review:['机房与机柜高密供电方案评审流','G1_LIGHT_CONFIRM']
+  }
+  assert.deepEqual(workflowTemplates.map(t => t.template_key).sort(),Object.keys(expected).sort())
+  for (const template of workflowTemplates) {
+    rejectSecrets(template)
+    const [name,tier] = expected[template.template_key]
+    assert.equal(template.display_name,name)
+    assert.ok(template.industry_tag && template.description)
+    assert.ok(template.agents.every(a => a.adapter_type === 'mock_cli'))
+    assert.ok(template.connectors.every(c => c.mode === 'mock'))
+    const nodes = validateNodes(template.nodes)
+    assert.deepEqual(nodes.map(n => [n.step_order,n.checkpoint_tier]),[[1,'G0_AUTO'],[2,'G0_AUTO'],[3,tier]])
+    for (const n of template.nodes) {
+      assert.ok(template.agents.some(a => a.agent_key === n.agent_key))
+      assert.ok(template.connectors.some(c => c.connector_key === n.connector_key))
+    }
+  }
+  const sales = workflowTemplates.find(t => t.template_key === 'sales_quote_approval')
+  assert.equal(sales.nodes[1].skill_key,'quote_margin_check')
+  assert.equal(sales.nodes[1].max_data_level,'L3_CONFIDENTIAL')
+  const mcp = workflowTemplates.find(t => t.template_key === 'datacenter_solution_review').connectors[0]
+  assert.equal(mcp.connector_type,'mcp')
+  assert.ok(safeConfig(mcp.config_safe,'mcp').allowed_tools.length)
+})
+
+test('R9 node validation normalizes execution order and rejects ambiguous or unsafe blueprints', async () => {
+  const { validateNodes } = await import('../src/workflows.mjs')
+  const first = { node_key:'collect',title:'采集',skill_key:'read',max_data_level:'L2_INTERNAL',checkpoint_tier:'G0_AUTO' }
+  const last = { ...first,node_key:'confirm',step_order:10,checkpoint_tier:'G1_LIGHT_CONFIRM' }
+  assert.deepEqual(validateNodes([last,{ ...first,step_order:2 }]).map(n => n.step_order),[2,10])
+  assert.equal(validateNodes([first])[0].step_order,1)
+  for (const bad of [null,{},[null],[first,first],[first,{ ...last,step_order:1 }],[{ ...first,skill_key:' ' }],
+    ...[0,-1,1.5,2 ** 31].map(step_order => [{ ...first,step_order }]),
+    [{ ...first,checkpoint_tier:'G3' }],[{ ...first,max_data_level:'L0' }],[{ ...first,connector_id:{} }]])
+    assert.throws(() => validateNodes(bad),{ status:400 })
+})
+
+test('R9 readiness counts each prerequisite once and provides actionable Chinese guidance', async () => {
+  const { readinessScore } = await import('../src/workbench.mjs')
+  const report = readinessScore({ directory:20,room:1,agent:3,connector:0,data_boundary:0,workflow:1 })
+  assert.equal(report.total_count,6)
+  assert.equal(report.ready_count,4)
+  assert.equal(report.score_percent,67)
+  assert.match(report.simulation_notice,/模拟/)
+  assert.deepEqual(report.items.filter(i => !i.ready).map(i => i.action_view),['connectors','data-boundaries'])
+  for (const item of report.items) {
+    assert.equal(item.ready,item.count > 0)
+    for (const message of [item.label,item.status_text,item.fix_hint,item.action_label]) assert.match(message,/\p{Script=Han}/u)
+  }
+})
+
+test('R9 workflow assets use local resources and DOM text nodes only', async () => {
+  const { readFile,readdir } = await import('node:fs/promises')
+  const root = new URL('../public/',import.meta.url)
+  for (const file of await readdir(root,{ recursive:true,withFileTypes:true })) {
+    if (file.isFile()) assert.doesNotMatch(await readFile(file.parentPath + '/' + file.name,'utf8'),
+      /innerHTML|https?:\/\/|(?:src\s*=|href\s*=|url\(|@import)\s*["']?\/\//i,file.name)
+  }
+})
+
+test('R9 inherited classification enforces the next node ceiling without retaining the original cost', async () => {
+  const { previewNode } = await import('../src/workflow_runs.mjs')
+  const node = { max_data_level:'L2_INTERNAL' }
+  const payload = { text:'底价 3408',phone:'omit',ok:true }
+  const policy = { max_outbound_level:'L3_CONFIDENTIAL',block_on_violation:false,redaction_fields:['phone'] }
+  const result = previewNode(node,payload,[policy])
+  assert.equal(result.boundary_decision,'redact')
+  assert.equal(result.data_level_detected,'L3_CONFIDENTIAL')
+  assert.doesNotMatch(JSON.stringify(result.output_preview),/3408|omit/)
+  assert.equal(previewNode(node,result.output_preview,[{ ...policy,block_on_violation:true }],
+    result.data_level_detected).boundary_decision,'block')
+  assert.equal(previewNode(node,{ public:'公开信息' },[]).boundary_decision,'allow')
+  assert.equal(previewNode(node,{ text:'凭据示例' },[policy]).boundary_decision,'block')
+})
