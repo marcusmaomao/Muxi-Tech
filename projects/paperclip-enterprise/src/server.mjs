@@ -1,3 +1,4 @@
+import { prdRequest, prdRoutes } from './prd_targets.mjs'
 import { serveStatic, workbench } from './workbench.mjs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -46,6 +47,9 @@ internal('POST',/^\/v1\/internal\/questions\/([^/]+)\/answer$/,'answerQuestion',
 internal('GET',/^\/v1\/internal\/inbox\/needs-you$/,'needsYou',[{ employee: [] }])
 
 const employees = [{ employee: [] }]
+for (const [method,pattern,operationId,handler] of prdRoutes)
+  routes.push({ method,pattern,op:{ operationId,security:employees,parameters:[],internal:true,prd:handler } })
+routes.push({ ...routes.find(r => r.op.operationId === 'dispatch'),pattern:/^\/v1\/rooms\/([^/]+)\/tasks$/ })
 internal('GET',/^\/v1\/internal\/feishu\/user-mappings$/,'getMappings',employees)
 internal('PUT',/^\/v1\/internal\/feishu\/user-mappings$/,'putMapping',employees)
 internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/whiteboard$/,'getWhiteboard')
@@ -76,6 +80,7 @@ async function input(req, op) {
   }
   if (op.operationId === 'putMapping' && !size) fail(400,'invalid_mapping')
   if (!size) {
+    if (op.prd && req.method === 'POST') return {}
     if (['notify','pullFeishuBridge','retryFeishuBridge','reconcileFeishuBridge','approveGuest'].includes(op.operationId)) return {}
     if (op.requestBody || (op.internal && ['POST','PUT'].includes(req.method))) fail(422, 'missing_body')
     return
@@ -96,7 +101,8 @@ async function input(req, op) {
   if (!op.requestBody || !body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'invalid_body')
   const ref = op.requestBody.content['application/json'].schema.$ref
   const schema = spec.components.schemas[ref.split('/').at(-1)]
-  if (Object.keys(body).length !== schema.required.length) fail(422, 'invalid_body')
+  const estimates = op.operationId === 'dispatch' ? ['estimated_cost_fen','estimated_tokens'] : []
+  if (Object.keys(body).filter(k => !estimates.includes(k)).length !== schema.required.length) fail(422, 'invalid_body')
   for (const name of schema.required) {
     const rule = schema.properties[name], value = body[name]
     if (!validInput(rule, value)) fail(422, 'invalid_' + name)
@@ -141,6 +147,8 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     fail(403,'forbidden')
   const isQuote = quoteRoutes.includes(op.operationId)
   let [,id,number] = pattern.exec(path)
+  const item = op.prd ? number : undefined
+  if (op.prd) number = undefined
   const guestId = op.operationId === 'approveGuest' ? number : undefined
   let item_key
   if (op.operationId === 'putWhiteboard') {
@@ -190,6 +198,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (op.prd) return prdRequest(op.prd,client,{ ...ctx,item },new URL(req.url,'http://localhost').searchParams)
     if (ctx.route === 'getMappings' || ctx.route === 'putMapping') return userMappings(client,ctx)
     if (ctx.route === 'getWhiteboard' || ctx.route === 'putWhiteboard') return whiteboard(client,ctx)
     if (ctx.route.endsWith('FeishuBridge') || ['feishuEvent','approveGuest'].includes(ctx.route))

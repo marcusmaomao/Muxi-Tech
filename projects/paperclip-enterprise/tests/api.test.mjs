@@ -67,7 +67,9 @@ async function request(path, status, { caller = owner, body, key = `request-${++
   const value = JSON.parse(text)
   const tag = res.headers.get('etag')
   if (path === '/healthz') assert.deepEqual(value, { status: 'ok', db: 'ok' })
-  else if (!path.startsWith('/v1/internal/') || path === '/v1/internal/oa-events') {
+  else if ((!path.startsWith('/v1/internal/') || path === '/v1/internal/oa-events') &&
+      !/^\/v1\/(budget-quotas|executor-devices|rooms\/[^/]+\/(file-grants|execution-runs|tool-grants|tasks))\b/.test(path) &&
+      !(status === 402 && path.endsWith('/work-orders'))) {
     const template = Object.keys(spec.paths).find(p =>
       new RegExp('^' + p.replace(/\{[^}]+\}/g, '[^/]+') + '$').test(path))
     const schema = spec.paths[template][method.toLowerCase()].responses[res.status].content['application/json'].schema
@@ -508,6 +510,101 @@ describe('private quote rooms', () => {
     const mappings = '/v1/internal/feishu/user-mappings'
     const put = (path,caller,body,status = 200) => request(path,status,{ caller,body,method:'PUT' })
     const guest = issueTestToken({ kind:'external_guest',tenant_id:'t_alpha',guest_id:'g' },secret)
+
+    test('R6 room permissions, quota enforcement, simulated execution and deliverable acceptance', async () => {
+      const { path,options,value } = await ready('Q-r6','internal')
+      const room_id = value.room_ref, room = '/v1/rooms/' + room_id
+      const files = room + '/file-grants', runs = room + '/execution-runs', tools = room + '/tool-grants'
+      const devices = '/v1/executor-devices', budgets = '/v1/budget-quotas'
+      const call = async (url,status,body,method) => (await request(url,status,{ caller:applicant,body,method })).value
+      for (const url of [files,runs,tools]) {
+        await request(url,403,{ caller:outsider })
+        await request(url,404,{ caller:beta })
+      }
+      const grant = { file_name:'offer.pdf',path_scope:'docs//offers/',access_level:'read',granted_to_principal:'assistant' }
+      for (const path_scope of ['../private','/etc','C:\\docs']) await call(files,422,{ ...grant,path_scope })
+      const file = await call(files,201,grant)
+      assert.equal(file.path_scope,'docs/offers')
+      assert.equal((await call(files,200)).grants[0].status,'active')
+      assert.equal((await call(files + '/' + file.grant_id + '/revoke',200,{})).status,'revoked')
+      const device = await call(devices,201,{ display_name:'Desk',cli_adapter:'codex' })
+      const devicePath = devices + '/' + device.device_id
+      assert.ok((await call(devicePath + '/heartbeat',200,{})).simulated_only)
+      const quota = (used_cost_fen,scope = room_id) => call(budgets,200,{
+        room_id:scope,monthly_budget_fen:100,token_limit:100,used_cost_fen,used_tokens:0,hard_cap_enabled:true
+      },'PUT')
+      for (const [cost,status] of [[0,'normal'],[80,'warning'],[100,'exceeded']])
+        assert.equal((await quota(cost)).status,status)
+      const start = { device_id:device.device_id,prompt_summary:'Review',estimated_cost_fen:10,estimated_tokens:20 }
+      for (const denied of [(await request(path,402,options)).value,await call(runs,402,start)]) {
+        assert.equal(denied.code,'BUDGET_QUOTA_EXCEEDED')
+        assert.equal((await db.admin.query(`SELECT 1 FROM pcx.audit_log WHERE outcome=$1
+          AND evidence_ref LIKE $2`,[denied.code,'%' + denied.trace_id + '%'])).rowCount,1)
+      }
+      await quota(70)
+      await quota(91,null)
+      await call(runs,402,start)
+      await request(room + '/tasks',402,{ ...options,body:{ ...options.body,estimated_cost_fen:10 } })
+      await quota(0,null)
+      const run = await call(runs,201,start), url = runs + '/' + run.run_id
+      assert.equal(run.simulated_only,true)
+      assert.equal(run.execution_boundary,'simulated_cli_adapter_no_host_shell')
+      assert.equal((await call(url,200)).progress_pct,35)
+      assert.equal((await call(url + '/stop',200,{})).status,'stopped')
+      await quota(100)
+      await call(url + '/retry',402,{})
+      await quota(70)
+      const retry = await call(url + '/retry',201,{})
+      assert.notEqual(retry.run_id,run.run_id)
+      assert.equal(retry.retry_of_run_id,run.run_id)
+      const { quotas } = await call(budgets + '?room_id=' + room_id,200)
+      assert.equal(quotas.length,2)
+      assert.equal(quotas.find(q => q.room_id).status,'warning')
+      assert.equal(quotas.find(q => !q.room_id).used_tokens,40)
+      assert.equal((await call(runs,200)).runs.length,2)
+      assert.equal((await call(devices,200)).devices[0].device_id,device.device_id)
+      await call(runs,402,{ ...start,estimated_tokens:61 })
+      await call(runs,201,{ ...start,estimated_tokens:60 })
+      assert.equal((await call(budgets,200)).quotas.find(q => !q.room_id).status,'exceeded')
+      await call(runs,402,{ ...start,estimated_tokens:0 })
+      await call(budgets,200,{ monthly_budget_fen:100,token_limit:100,hard_cap_enabled:false },'PUT')
+      await call(runs,201,start)
+      await quota(0,null)
+      await call(devicePath + '/revoke',200,{})
+      await call(devicePath + '/heartbeat',409,{})
+      await call(runs,409,start)
+      await call(url + '/retry',409,{})
+      const tool = await call(tools,201,{ tool_name:'export',action_scope:'pdf',target_principal:'assistant' })
+      assert.equal(tool.status,'pending')
+      assert.equal((await call(tools,200)).grants[0].tool_grant_id,tool.tool_grant_id)
+      const action = tools + '/' + tool.tool_grant_id
+      assert.equal((await call(action + '/decision',200,{ decision:'approved' })).status,'approved')
+      assert.equal((await call(action + '/consume',200,{ deliverable_summary:'PDF' })).acceptance_status,'pending')
+      await call(action + '/consume',409,{ deliverable_summary:'PDF' })
+      assert.equal((await call(action + '/accept',200,{ acceptance_status:'accepted' })).acceptance_status,'accepted')
+    })
+
+    test('MM-14 internal outbound defaults to redaction and pulls distinguish bots from people', async t => {
+      const { value } = await ready('Q-mm14','internal')
+      const url = '/v1/internal/rooms/' + value.room_ref + '/feishu-bridge'
+      const post = async (name,status,body) => (await request(url + '/' + name,status,{ caller:applicant,body })).value
+      const sent = await post('outbound',201,{ message_kind:'notice',text:'update',
+        payload:{ cost_fen:1,internal_cost:2,margin_rate:3,oa_instance:'x',visible:true } })
+      assert.deepEqual(sent.payload_redacted.payload,{ visible:true })
+      const { chat_id } = (await read(url,applicant)).value.bridge
+      const bridge = adapters.feishu
+      bridge.botOpenId = 'ou_bot'
+      bridge.botAppId = 'app-demo'
+      t.after(() => { delete bridge.botOpenId; delete bridge.botAppId })
+      bridge.setPullMessages(chat_id,[{ id:'app',sender_type:'app' },{ open_id:'ou_bot' },
+        { app_id:'app-demo' },{ id:'user',sender_type:'user' }].map((sender,i) =>
+        ({ sender,message_id:'mm14-' + i,text:'message' })))
+      assert.equal((await post('pull-messages',200,{})).inserted_count,4)
+      const { messages } = (await read(timeline(value.room_ref))).value
+      assert.equal(messages.filter(m => m.sender_type === 'agent').length,3)
+      assert.equal(messages.find(m => m.sender_ref === 'user').sender_type,'human')
+      assert.equal(messages.find(m => m.sender_ref === 'app').meta.feishu_sender_type,'app')
+    })
 
     test('R5 mapping roles, internal pulls and shared progress respect tenant and room access', async () => {
       const { value } = await ready('Q-r5','internal')

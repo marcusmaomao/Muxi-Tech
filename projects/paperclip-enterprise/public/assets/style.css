@@ -112,3 +112,20 @@ aside h2 { margin:14px 0 8px; padding-top:12px }
   #right-tabs { grid-template-columns:repeat(2,1fr) }
   #room-search { width:175px }
 }
+
+#right-tabs { grid-template-columns:repeat(5,minmax(0,1fr)) }
+#right-tabs button { font-size:12px }
+#execution-controls { border:0; min-width:0; padding:0; margin:0 }
+#execution-panel summary { cursor:pointer; color:var(--teal); padding:6px 0; font-weight:600 }
+#execution-panel button { min-height:30px; padding:4px 9px; font-size:13px }
+#execution-panel .row { align-items:center; gap:6px; margin:5px 0 }
+#execution-panel progress { display:block; width:100%; height:10px; accent-color:var(--teal) }
+#execution-panel .warning progress { accent-color:#c67810 }
+#execution-panel .exceeded progress { accent-color:#b43e27 }
+.badge.warning { background:#fff1d6; color:#895000 }
+#execution-panel small { display:block; color:#546b7b }
+#execution-panel .entry { padding:7px 0; border-bottom:1px solid var(--line) }
+#execution-panel .entry:last-child { border:0 }
+#quota-list .entry { background:#f4f7f9; border-radius:9px; padding:9px 12px; margin:6px 0 }
+#execution-panel .row .grow { min-width:80px }
+@media(max-width:1130px) { #right-tabs { grid-template-columns:repeat(3,1fr) } }

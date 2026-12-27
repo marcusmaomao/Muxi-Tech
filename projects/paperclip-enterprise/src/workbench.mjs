@@ -1,3 +1,4 @@
+import { executionBoundary } from './prd_targets.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
@@ -140,7 +141,8 @@ export async function workbench(req,path,pool,secret,adapters,body,dispatch) {
           !active.some(r => !r.agent_id && r.member_owner === auth.person_id)) continue
       rooms.push({ ...row,members: active.map(r => ({ owner:r.member_owner,agent:r.agent_id })) })
     }
-    if (path === '/_demo/rooms') return ok({ rooms,mock: !!feishu.injectDriftMembers })
+    if (path === '/_demo/rooms') return ok({ rooms,mock: !!feishu.injectDriftMembers,
+      simulated_only:true,execution_boundary:executionBoundary })
     if (!feishu.injectDriftMembers) fail(403,'mock_only')
     if (body.action === 'failNextCreateChat') feishu.failNextCreateChat()
     else {

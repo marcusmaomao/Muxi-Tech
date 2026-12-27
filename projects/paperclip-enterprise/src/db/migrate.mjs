@@ -12,7 +12,7 @@ export async function migrate(client) {
       version text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`)
     const { rows: [schema] } = await client.query(
       "SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'pcx') AS present")
-    for (const file of ['contracts/db/001_enterprise', 'migrations/002_s1_foundation', 'migrations/003_s2_rooms', 'migrations/004_s3_tasks', 'migrations/005_s4_quotes_approvals', 'migrations/006_s5_actions_audit_cost', 'migrations/007_r2_room_collab', 'migrations/008_r3_feishu_bridge', 'migrations/009_r5_open_id_and_whiteboard']) {
+    for (const file of ['contracts/db/001_enterprise', 'migrations/002_s1_foundation', 'migrations/003_s2_rooms', 'migrations/004_s3_tasks', 'migrations/005_s4_quotes_approvals', 'migrations/006_s5_actions_audit_cost', 'migrations/007_r2_room_collab', 'migrations/008_r3_feishu_bridge', 'migrations/009_r5_open_id_and_whiteboard', 'migrations/010_r6_prd_targets']) {
       const version = file.split('/').at(-1)
       const sql = await readFile(new URL(`../../${file}.sql`, import.meta.url), 'utf8')
       const hash = createHash('sha256').update(sql).digest('hex')
@@ -88,6 +88,7 @@ export async function provisionTenant(client, tenantId, { companyRef, displayNam
     await client.query('CALL pcx.grant_tenant_r2($1)', [tenantId])
     await client.query('CALL pcx.grant_tenant_r3($1)', [tenantId])
     await client.query('CALL pcx.grant_tenant_r5($1)', [tenantId])
+    await client.query('CALL pcx.grant_tenant_r6($1)', [tenantId])
     await client.query(`SET LOCAL ROLE ${dir}`)
     await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId])
     await client.query('INSERT INTO pcx.tenant VALUES ($1,$2,$3) ON CONFLICT (tenant_id) DO NOTHING',

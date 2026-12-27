@@ -1,3 +1,4 @@
+import { checkBudget } from './prd_targets.mjs'
 import { randomUUID } from 'node:crypto'
 import { digest, fail } from './common.mjs'
 import { recordReceiptMessage } from './collab.mjs'
@@ -50,6 +51,8 @@ export async function dispatchOrder(client, ctx) {
       fail(422, 'input_version_mismatch')
   }
   if (current.body.state !== 'ACTIVE') fail(409, 'room_not_ready')
+  const denied = await checkBudget(client,ctx,ctx.body)
+  if (denied) return denied
   await capacity(client, resource, tasks.length)
 
   const order = randomUUID()
