@@ -191,7 +191,10 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   if (number) Object.assign(ctx,{ business_no: id, version_no: Number(number), resource: JSON.stringify([id,number]) })
   if (ctx.route === 'registerQuote') return registerQuote(pool,ctx,adapters)
   const app = op.internal || isQuote || req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
-  const roleKind = auth.kind === 'worker' ? 'job' : app ? 'app' : 'dir'
+  // These two outbound handlers must atomically write the event ledger. Job
+  // credentials remain SELECT-only on R10 tables, including for worker callers.
+  const writesBoundary = ['outboundFeishuBridge','previewBoundary'].includes(ctx.route)
+  const roleKind = auth.kind === 'worker' && !writesBoundary ? 'job' : app ? 'app' : 'dir'
   const tenantId = auth.tenant_id
   async function checkEmployee(client) {
     const active = await client.query('SELECT 1 FROM pcx.person WHERE person_id=$1 AND active', [auth.person_id])
@@ -209,7 +212,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const result = await withTenantTx(pool, { tenantId, roleKind }, async client => {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
-    if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
+    if (body || req.method === 'DELETE') await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
     if (ctx.route === 'onboardingReadiness') return onboardingReadiness(client,ctx)
     if (op.workflow) return workflowRequest(client,{ ...ctx,resource:id ?? '' })

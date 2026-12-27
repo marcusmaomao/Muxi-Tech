@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl','013_r9_workflow_and_templates'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl','013_r9_workflow_and_templates','014_r10_strict_boundary_and_rules'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -497,4 +497,51 @@ test('R9 workflow references stay within the tenant and node order is unique wit
   await assert.rejects(node('other','t_alpha',2,'quote'),{ code:'23505' })
   await app('t_alpha',"DELETE FROM pcx.business_workflow WHERE workflow_id='t_alpha'")
   assert.equal((await app('t_alpha',"SELECT 1 FROM pcx.workflow_node WHERE node_id='n'")).rowCount,0)
+})
+
+test('R10 migration replays, forces tenant RLS and limits job and audit to SELECT', async () => {
+  const version = '014_r10_strict_boundary_and_rules'
+  const initial = await db.admin.query('DELETE FROM public.pcx_schema_migrations WHERE version=$1 RETURNING sha256',[version])
+  assert.equal(initial.rowCount,1)
+  const inserts = {
+    data_classification:`(tenant_id,classification_id,field_pattern,data_level,created_by)
+      VALUES ($1,$2,'amount_x','L3_CONFIDENTIAL','demo')`,
+    outbound_boundary_event:`(tenant_id,event_id,detected_level,max_allowed_level,action_taken,created_by)
+      VALUES ($1,$2,'L3_CONFIDENTIAL','L1_PUBLIC','blocked','demo')`,
+    checkpoint_rule:`(tenant_id,rule_id,action_type,risk_tier,created_by)
+      VALUES ($1,$2,'send','G2_STRICT_SOD','demo')`
+  }
+  const query = (role,sql,params) => db.tx('t_alpha',c => c.query(sql,params),role)
+  for (const t of tenants) for (const [table,values] of Object.entries(inserts))
+    await db.tx(t,c => c.query('INSERT INTO pcx.' + table + values,[t,'r10']),'app')
+  await migrate(db.admin)
+  assert.deepEqual((await db.admin.query('SELECT sha256 FROM public.pcx_schema_migrations WHERE version=$1',[version])).rows,
+    initial.rows)
+  const tables = Object.keys(inserts)
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[tables])).rowCount,tables.length)
+  for (const [table,values] of Object.entries(inserts)) {
+    const read = 'SELECT tenant_id FROM pcx.' + table
+    const insert = 'INSERT INTO pcx.' + table + values
+    const update = 'UPDATE pcx.' + table + ' SET created_by=created_by'
+    const remove = 'DELETE FROM pcx.' + table
+    await assert.rejects(query('dir',read),{ code:'42501' })
+    await assert.rejects(query('app',insert,['t_beta','other']),{ code:'42501' })
+    for (const role of ['app','job','audit']) {
+      await db.tx('t_alpha',async c => {
+        assert.deepEqual((await c.query(read)).rows,[{ tenant_id:'t_alpha' }])
+        await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+        assert.equal((await c.query(read)).rowCount,0)
+      },role)
+      if (role !== 'app') {
+        await assert.rejects(query(role,insert,['t_alpha','other']),{ code:'42501' })
+        for (const sql of [update,remove]) await assert.rejects(query(role,sql),{ code:'42501' })
+      }
+    }
+    if (table !== 'outbound_boundary_event')
+      await assert.rejects(query('app',insert,['t_alpha','other']),{ code:'23505' })
+    assert.equal((await query('app',update)).rowCount,1)
+    assert.equal((await query('app',remove)).rowCount,1)
+    assert.deepEqual((await db.tx('t_beta',c => c.query(read),'app')).rows,[{ tenant_id:'t_beta' }])
+  }
 })

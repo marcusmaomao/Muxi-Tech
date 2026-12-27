@@ -56,8 +56,8 @@ async function request(url, body, { auth = bearer, etag, idem, scope, background
   if (!background) lastStatus = res.status
   if (!res.ok) {
     const workflowRequest = url.startsWith('/v1/internal/workflow') || url === '/v1/internal/onboarding/readiness'
-    const message = workflowRequest ? workflowError(data.code) : data.code + ' · ' + data.reason
-    throw Object.assign(new Error(message),{ code:data.code })
+    const message = workflowRequest ? workflowError(data.code) : [data.code,data.reason].filter(Boolean).join(' · ')
+    throw Object.assign(new Error(message),{ code:data.code,checkpoint_id:data.checkpoint_id })
   }
   if (data.trace_id) $('trace').value = data.trace_id
   return { data, etag: res.headers.get('ETag') }
@@ -74,6 +74,7 @@ async function perform(label, work) {
   } catch (error) {
     const hint = ['draft_changed','snapshot_changed','already_frozen'].includes(error.code) ? reapprove() :
       ({ SELF_APPROVAL_FORBIDDEN:'申请人不能自批，请另一位审批人处理',AGENT_APPROVAL_FORBIDDEN:'请切换到真人审批人',
+        CHECKPOINT_REQUIRED:'未分发，已创建人工确认点。请前往人工确认点核对。',OA_APPROVAL_REQUIRED:'关联 OA 审批尚未通过，确认点仍待处理',
         DATA_BOUNDARY_BLOCKED:'出站内容超过策略上限，已阻断',secret_field_forbidden:'请移除凭据与密钥字段',
         MCP_TOOL_FORBIDDEN:'请先将该工具加入白名单' })[error.code]
     message = [lastStatus || '请求失败',error.message,hint].filter(Boolean).join(' · ')
@@ -1011,6 +1012,43 @@ bind('agent-create',async () => {
   return agent.display_name
 })
 
+// The sample send is fixed. Keep only the intercepted ID until the requester
+// explicitly retries, scoped to that actor, tenant and connector.
+const pendingDispatches = new Map()
+async function sendSample(c) {
+  const ref = JSON.stringify([tenant,actor,c.connector_id])
+  const checkpoint_id = pendingDispatches.get(ref)
+  if (checkpoint_id) {
+    const { data } = await request(studioPath('checkpoints'))
+    const review = data.checkpoints.find(row => row.checkpoint_id === checkpoint_id)
+    if (review?.status === 'pending') {
+      await openCheckpoints('pending')
+      return '尚未分发 · 请先完成确认'
+    }
+    if (review?.status !== 'approved') {
+      pendingDispatches.delete(ref)
+      return '原确认点未通过，本次没有分发。再次点击可重新申请。'
+    }
+  }
+  try {
+    const result = await studioChange('connectors','/' + c.connector_id + '/dispatch',{
+      explicit_level:'L1_PUBLIC',checkpoint_id,
+      payload:{ tool:c.connector_type === 'mcp' ? c.config_safe.allowed_tools[0] : undefined,text:'协作进度更新',
+        quote:{ cost_fen:100,internal_cost:50,margin_rate:1,oa_instance:'demo' } }
+    })
+    pendingDispatches.delete(ref)
+    json('dispatch-preview',result)
+    return '模拟完成 · 已脱敏 ' + result.redacted_fields.length + ' 个字段'
+  } catch (error) {
+    if (error.code === 'CHECKPOINT_REQUIRED') {
+      pendingDispatches.set(ref,error.checkpoint_id)
+      show('dispatch-preview','已暂停分发。确认通过后，再次点击“模拟安全分发”即可重试。')
+      await refreshGovernance(false)
+    }
+    throw error
+  }
+}
+
 function renderConnectors({ connectors,supported_types,can_manage }) {
   $('connector-editor').disabled = !can_manage
   show('connector-summary',connectors.length + ' 个已登记 · ' + supported_types.length + ' 种接入渠道')
@@ -1039,13 +1077,8 @@ function renderConnectors({ connectors,supported_types,can_manage }) {
           const result = await studioChange('connectors',path + '/test',{})
           return channelNames[type] + ' · ' + healthLabels[result.health_status]
         }))
-        if (!live && (type !== 'mcp' || c.config_safe.allowed_tools.length)) actions.append(control('模拟安全分发','connector-send-' + c.connector_key,async () => {
-          const result = await studioChange('connectors',path + '/dispatch',{
-            payload:{ tool:type === 'mcp' ? c.config_safe.allowed_tools[0] : undefined,text:'协作进度更新',quote:{ cost_fen:100,internal_cost:50,margin_rate:1,oa_instance:'demo' } }
-          })
-          json('dispatch-preview',result)
-          return '模拟完成 · 已脱敏 ' + result.redacted_fields.length + ' 个字段'
-        }))
+        if (!live && (type !== 'mcp' || c.config_safe.allowed_tools.length))
+          actions.append(control('模拟安全分发','connector-send-' + c.connector_key,() => sendSample(c)))
       } else {
         const setup = element('button','配置' + channelNames[type])
         setup.type = 'button'
@@ -1114,6 +1147,14 @@ choices('checkpoint-tier',tierChoices)
 choices('checkpoint-status',checkpointStates,'全部状态')
 choices('checkpoint-risk',tierChoices,'全部风险')
 $('checkpoint-tier').options[1].defaultSelected = true
+choices('classification-level',levelChoices)
+choices('rule-tier',tierChoices)
+$('classification-level').options[2].defaultSelected = true
+$('rule-tier').options[1].defaultSelected = true
+$('checkpoint-tier').onchange = () => { $('checkpoint-oa').hidden = value('checkpoint-tier') !== 'G2_STRICT_SOD' }
+$('classification-strategy').onchange = () => {
+  $('classification-replacement').disabled = value('classification-strategy') !== 'placeholder'
+}
 
 $('connector-type').onchange = () => {
   const mcp = value('connector-type') === 'mcp'
@@ -1130,7 +1171,14 @@ function renderMcp(card,c) {
 
 function clearGovernance() {
   for (const name of ['boundary-result','boundary-list','boundary-checkpoints','boundary-mcp','checkpoint-summary',
+    'rule-list','boundary-rules','classification-list','event-list','event-count',
     'checkpoint-list','checkpoint-room','checkpoint-room-filter','boundary-access']) $(name).replaceChildren()
+  $('boundary-management').hidden = $('boundary-rule-panel').hidden = $('checkpoint-rules').hidden = true
+  $('event-action').value = $('event-channel').value = ''
+  editClassification()
+  editRule()
+  $('checkpoint-oa-required').checked = false
+  $('checkpoint-tier').onchange()
   $('boundary-save').disabled = $('checkpoint-editor').disabled = true
   $('boundary-ref').value = $('boundary-fields').value = ''
   $('boundary-scope').value = 'connector'
@@ -1183,6 +1231,8 @@ async function loadBoundaries(background = false) {
     mcp.append(card)
   }
   renderCheckpoints(points.data,true)
+  $('boundary-management').hidden = $('boundary-rule-panel').hidden = !can_manage
+  if (can_manage) await Promise.all([loadClassifications(),loadEvents(),loadRules(true)])
 }
 bind('nav-data-boundaries',async () => { tab('data-boundaries'); await loadBoundaries() })
 bind('boundary-save',async () => {
@@ -1194,12 +1244,128 @@ bind('boundary-save',async () => {
 for (const key of ['boundary-editor','boundary-text']) $(key).oninput = () => show('boundary-result','')
 bind('boundary-preview',async () => {
   const { scope_type,scope_ref,...policy } = policyForm()
-  const { data } = await request(studioPath('data-boundaries') + '/preview',{ text:value('boundary-text'),...policy })
+  const { data } = await request(studioPath('data-boundaries') + '/preview',{
+    text:value('boundary-text'),...policy,record_event:true })
   const decision = { allow:'放行',redact_only:'脱敏后放行',block:'超出上限 · 阻断' }[data.decision]
   $('boundary-result').replaceChildren(line('原始密级命中',...data.matched_levels.map(levelBadge)),
     line('出站判定',badge(decision,data.blocked ? 'blocked' : 'ready')),
     element('small','脱敏后对方可见内容' + (data.blocked ? '（仅预览）' : '')),element('p',data.recipient_preview.text || '无'))
+  if (!$('boundary-management').hidden) await loadEvents()
   return decision
+})
+
+const classificationsPath = studioPath('data-boundaries/classifications')
+const rulesPath = studioPath('checkpoint-rules')
+
+function registry(id,label,headings,rows,empty) {
+  const container = $(id)
+  if (!rows.length) return container.replaceChildren(element('p',empty))
+  const table = element('table','')
+  table.setAttribute('aria-label',label)
+  const head = table.createTHead().insertRow(), body = table.createTBody()
+  for (const title of headings) {
+    const cell = element('th',title)
+    cell.scope = 'col'
+    head.append(cell)
+  }
+  for (const cells of rows) {
+    const row = body.insertRow()
+    for (const cell of cells) row.insertCell().append(cell || '—')
+  }
+  container.replaceChildren(table)
+}
+
+function registryActions(edit,remove) {
+  const actions = element('div','')
+  actions.className = 'registry-actions'
+  const button = element('button','编辑')
+  button.type = 'button'
+  button.onclick = edit
+  actions.append(button,control('删除',null,remove))
+  return actions
+}
+
+function editClassification(row) {
+  $('classification-pattern').value = row?.field_pattern ?? ''
+  $('classification-mode').value = row?.match_mode ?? 'exact'
+  $('classification-level').value = row?.data_level ?? 'L3_CONFIDENTIAL'
+  $('classification-strategy').value = row?.redaction_strategy ?? 'mask'
+  $('classification-replacement').value = row?.replacement_text ?? ''
+  $('classification-description').value = row?.description ?? ''
+  $('classification-strategy').onchange()
+  $('classification-pattern').disabled = $('classification-mode').disabled = !!row
+  if (row) $('classification-level').focus()
+}
+async function loadClassifications() {
+  const { data } = await request(classificationsPath,undefined,{ background:true })
+  const rows = data.classifications.map(r => [
+    r.field_pattern,r.match_mode,levelBadge(r.data_level),r.redaction_strategy,r.replacement_text,r.description,
+    registryActions(() => editClassification(r),async () => {
+      await request(classificationsPath + '/' + encodeURIComponent(r.classification_id),undefined,{ method:'DELETE' })
+      editClassification()
+      await loadClassifications()
+    })])
+  registry('classification-list','字段级密级标签',['字段模式','匹配方式','密级','策略','替换文本','说明','操作'],rows,'暂无字段标签')
+}
+$('classification-reset').onclick = () => editClassification()
+bind('classification-save',async () => {
+  await request(classificationsPath,{ field_pattern:value('classification-pattern'),match_mode:value('classification-mode'),
+    data_level:value('classification-level'),redaction_strategy:value('classification-strategy'),
+    replacement_text:$('classification-replacement').disabled ? '' : value('classification-replacement'),
+    description:value('classification-description') })
+  editClassification()
+  await loadClassifications()
+})
+
+async function loadEvents(background = true) {
+  const filters = new URLSearchParams()
+  if (value('event-action')) filters.set('action_taken',value('event-action'))
+  if (value('event-channel')) filters.set('channel_type',value('event-channel'))
+  const { data } = await request(studioPath('data-boundaries/events?') + filters,undefined,{ background })
+  const styles = { blocked:'blocked',redacted:'warning',passed:'ready' }
+  const rows = data.events.map(r => [new Date(r.created_at).toLocaleString(),r.event_id,r.channel_type,
+    badge(r.action_taken,styles[r.action_taken]),levelBadge(r.detected_level),levelBadge(r.max_allowed_level),
+    r.redacted_fields.join('、'),r.preview_excerpt])
+  show('event-count','显示 ' + rows.length + ' 条 · 最新在前')
+  registry('event-list','边界拦截与脱敏事件',['时间','事件标识','通道','动作','检测密级','上限','脱敏字段','安全摘要'],
+    rows,'暂无符合条件的事件')
+}
+bind('event-filter',() => loadEvents(false))
+
+function editRule(row) {
+  $('rule-action').value = row?.action_type ?? ''
+  $('rule-scope').value = row?.channel_scope ?? '*'
+  $('rule-tier').value = row?.risk_tier ?? 'G1_LIGHT_CONFIRM'
+  $('rule-oa').checked = row?.require_oa_approval ?? false
+  $('rule-description').value = row?.description ?? ''
+  $('rule-action').disabled = $('rule-scope').disabled = !!row
+  if (row) $('rule-tier').focus()
+}
+async function loadRules(compact = false) {
+  const { data } = await request(rulesPath,undefined,{ background:true })
+  const headers = ['动作类型','通道','风险等级','OA 审批']
+  if (!compact) headers.push('说明','操作')
+  const rows = data.rules.map(r => {
+    const cells = [r.action_type,r.channel_scope,badge(r.risk_tier,r.risk_tier.slice(0,2)),r.require_oa_approval ? '需要' : '无需']
+    if (!compact) cells.push(r.description,registryActions(() => editRule(r),async () => {
+      await request(rulesPath + '/' + encodeURIComponent(r.rule_id),undefined,{ method:'DELETE' })
+      editRule()
+      await loadRules()
+    }))
+    return cells
+  })
+  registry(compact ? 'boundary-rules' : 'rule-list','确认点规则',headers,rows,'暂无规则，未登记动作默认按 G1_LIGHT_CONFIRM 处理')
+}
+$('rule-reset').onclick = () => editRule()
+bind('rule-save',async () => {
+  await request(rulesPath,{ action_type:value('rule-action'),channel_scope:value('rule-scope') || '*',
+    risk_tier:value('rule-tier'),require_oa_approval:$('rule-oa').checked,description:value('rule-description') })
+  editRule()
+  await loadRules()
+})
+bind('manage-rules',async () => {
+  await openCheckpoints()
+  $('checkpoint-rules').scrollIntoView({ block:'center' })
 })
 
 function renderCheckpoints(data,compact = false) {
@@ -1219,14 +1385,17 @@ function renderCheckpoints(data,compact = false) {
     const step = p.action_type.startsWith('workflow_node:') && evidence.run_id && evidence.node_id &&
       Object.hasOwn(evidence,'output_preview') && Object.hasOwn(levelChoices,evidence.max_data_level)
     card.append(element('strong',step ? '流程确认' : p.action_type),badge(tier,tier.slice(0,2)),
-      badge(checkpointStates[p.status],p.status === 'pending' ? 'warning' : 'neutral'),
-      element('p',p.reason_summary + ' · ' + p.requested_by))
+      badge(checkpointStates[p.status],p.status === 'pending' ? 'warning' : 'neutral'))
+    const strict = tier === 'G2_STRICT_SOD'
+    const oaBlocked = strict && !['approved','not_required'].includes(p.oa_approval_status)
+    if (strict) card.append(oaBlocked ? badge('OA 未批准（禁止放行）','blocked') :
+      p.oa_approval_status === 'approved' ? badge('OA 已批准','ready') : badge('无需 OA','neutral'))
+    card.append(element('p',p.reason_summary + ' · ' + p.requested_by))
     if (step) card.append(element('small','第 ' + evidence.step_order + ' 步 · Skill ' + evidence.skill_key +
       ' · ' + levelChoices[evidence.max_data_level]))
     card.append(element('div','脱敏证据 · ' + JSON.stringify(step ? evidence.output_preview : evidence.recipient_preview?.payload ?? {})),
       element('small','不可逆影响 · ' + (p.irreversible_impact || '未说明') + '　回滚 · ' + (p.rollback_hint || '未说明')))
     if (p.status === 'pending') {
-      const strict = tier === 'G2_STRICT_SOD'
       if (strict && p.requested_by === actor) card.append(element('small','申请人不能自批，请另一位审批人处理。'))
       else if (strict ? data.can_approve : data.can_confirm) {
         const actions = element('div',''), note = element('input','')
@@ -1237,11 +1406,13 @@ function renderCheckpoints(data,compact = false) {
         actions.append(note)
         for (const [decision,label] of [['approve','通过'],['reject','驳回']]) {
           const key = (compact ? 'quick-' : 'checkpoint-') + decision + '-' + tier
-          actions.append(control(label,key,async () => {
+          const button = control(label,key,async () => {
             await request(studioPath('checkpoints') + '/' + p.checkpoint_id + '/decide',
               { decision,decision_note:note.value.trim() })
             await refreshGovernance(compact)
-          }))
+          })
+          button.disabled = decision === 'approve' && oaBlocked
+          actions.append(button)
         }
         card.append(actions)
       } else card.append(element('small',employee() ? '请由有确认权限的人员处理。' : 'Agent 不可代签，请切换到真人审批人。'))
@@ -1261,6 +1432,8 @@ async function loadCheckpoints(background = false) {
   }
   const { data } = await request(studioPath('checkpoints') + '?' + filters,undefined,{ background })
   renderCheckpoints(data)
+  $('checkpoint-rules').hidden = !data.can_approve
+  if (data.can_approve && !$('checkpoints').hidden) await loadRules()
 }
 async function refreshGovernance(compact) {
   await (compact ? loadBoundaries(true) : loadCheckpoints(true))
@@ -1281,11 +1454,17 @@ bind('checkpoint-create',async () => {
   let evidence_payload
   try { evidence_payload = JSON.parse(value('checkpoint-evidence') || '{}') }
   catch { throw Object.assign(new Error('证据需为有效的 JSON 对象'),{ code:'invalid_json' }) }
+  const oa = $('checkpoint-oa').hidden ? {} : {
+    require_oa_approval:$('checkpoint-oa-required').checked,
+    oa_business_no:value('checkpoint-oa-business') || undefined,
+    oa_version_no:value('checkpoint-oa-version') ? Number(value('checkpoint-oa-version')) : undefined,
+    oa_instance_ref:value('checkpoint-oa-instance') || undefined }
   const { data } = await request(studioPath('checkpoints'),{ risk_tier:value('checkpoint-tier'),
-    action_type:value('checkpoint-action'),reason_summary:value('checkpoint-reason'),evidence_payload,
+    action_type:value('checkpoint-action'),reason_summary:value('checkpoint-reason'),evidence_payload,...oa,
     room_id:value('checkpoint-room') || null,irreversible_impact:value('checkpoint-impact'),rollback_hint:value('checkpoint-rollback') })
   resetCheckpointFilters()
   for (const node of $('checkpoint-editor').querySelectorAll('input,textarea')) node.value = node.defaultValue
+  $('checkpoint-oa-required').checked = false
   await refreshGovernance(false)
   return checkpointStates[data.status]
 })
@@ -1388,7 +1567,7 @@ function renderPipeline(run) {
     card.dataset.state = state
     const title = element('strong',node.title)
     title.prepend(element('span',String(node.step_order).padStart(2,'0')))
-    const level = node.max_data_level, tier = node.checkpoint_tier
+    const level = node.max_data_level, tier = result?.checkpoint_tier ?? node.checkpoint_tier
     const channel = channelNames[node.connector_type] || node.connector_type
     const connector = element('small',node.connector_name || '未绑定连接器')
     if (channel) connector.prepend(badge(channel,''))

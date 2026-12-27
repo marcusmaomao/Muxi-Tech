@@ -170,7 +170,35 @@
         <div>
           <div class="row"><strong>人工确认点</strong><button id="boundary-all">查看全部</button></div>
           <div id="boundary-checkpoints"></div>
+          <div id="boundary-rule-panel" hidden>
+            <div class="row"><strong>确认点规则</strong><button id="manage-rules">管理规则</button></div>
+            <div class="registry" id="boundary-rules"></div>
+          </div>
         </div>
+      </div>
+      <div id="boundary-management" hidden>
+        <h2>字段级密级标签管理</h2>
+        <div class="studio-editor">
+          <p>未分类的数值和业务文本默认按 L3 机密处理。按字段名与匹配方式保存，已有标签会更新。</p>
+          <fieldset id="classification-editor" class="fields">
+            <label>字段名或模式<input id="classification-pattern" placeholder="例如 amount_x"></label>
+            <label>匹配方式<select id="classification-mode"><option value="exact">精确匹配</option><option value="prefix">前缀匹配</option><option value="regex">正则表达式</option></select></label>
+            <label>字段密级<select id="classification-level"></select></label>
+            <label>脱敏策略<select id="classification-strategy"><option value="mask">遮盖</option><option value="remove">移除</option><option value="placeholder">替换文本</option><option value="allow">允许</option></select></label>
+            <label>替换文本<input id="classification-replacement" placeholder="仅替换策略使用" disabled></label>
+            <label class="prompt">说明<input id="classification-description" placeholder="字段含义或适用范围"></label>
+            <div class="registry-actions"><button id="classification-reset">清空</button><button id="classification-save" class="primary">保存标签</button></div>
+          </fieldset>
+        </div>
+        <div class="registry" id="classification-list"></div>
+        <h2>边界拦截与脱敏事件台账</h2>
+        <div class="row ledger-filters">
+          <label>处理动作<select id="event-action"><option value="">全部</option><option value="blocked">阻断 · blocked</option><option value="redacted">脱敏 · redacted</option><option value="passed">放行 · passed</option></select></label>
+          <label>通道类型<input id="event-channel" placeholder="例如 dingtalk"></label>
+          <button id="event-filter">查询事件</button>
+          <span id="event-count" aria-live="polite"></span>
+        </div>
+        <div class="registry" id="event-list"></div>
       </div>
     </section>
     <section id="checkpoints" hidden>
@@ -185,6 +213,12 @@
           <label>不可逆影响<input id="checkpoint-impact"></label>
           <label>回滚提示<input id="checkpoint-rollback"></label>
           <label class="prompt">关联房间（可选）<select id="checkpoint-room"></select></label>
+          <div class="wide fields" id="checkpoint-oa" hidden>
+            <label><input type="checkbox" id="checkpoint-oa-required">要求 OA 审批</label>
+            <label>OA 业务单号<input id="checkpoint-oa-business" placeholder="例如 Q-017"></label>
+            <label>版本号<input type="number" id="checkpoint-oa-version" min="1" step="1"></label>
+            <label>OA 实例标识<input id="checkpoint-oa-instance" placeholder="可用实例代替业务单号"></label>
+          </div>
           <button id="checkpoint-create" class="primary">创建确认点</button>
         </fieldset>
       </details>
@@ -195,6 +229,22 @@
         <button id="checkpoint-filter">筛选</button>
       </div>
       <div id="checkpoint-list"></div>
+      <div id="checkpoint-rules" hidden>
+        <h2>确认点规则引擎</h2>
+        <p class="rule-default">未在规则表登记为 G0_AUTO 的动作，默认按 G1_LIGHT_CONFIRM 拦截确认（Fail-Closed）</p>
+        <div class="studio-editor">
+          <p>同一动作优先匹配指定通道，再匹配通配符 *。保存相同动作和通道会更新原规则。</p>
+          <fieldset id="rule-editor" class="fields">
+            <label class="prompt">动作类型<input id="rule-action" placeholder="例如 connector_dispatch:dingtalk"></label>
+            <label>通道范围<input id="rule-scope" value="*" placeholder="* 表示全部通道"></label>
+            <label>风险等级<select id="rule-tier"></select></label>
+            <label><input type="checkbox" id="rule-oa">要求 OA 审批</label>
+            <label class="prompt">说明<input id="rule-description" placeholder="设置确认要求的原因"></label>
+            <div class="registry-actions"><button id="rule-reset">清空</button><button id="rule-save" class="primary">保存规则</button></div>
+          </fieldset>
+        </div>
+        <div class="registry" id="rule-list"></div>
+      </div>
     </section>
     <section id="directory">
       <h1>目录管理</h1>

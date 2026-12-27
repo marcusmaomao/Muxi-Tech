@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { hasRole } from './auth.mjs'
 import { digest, fail, field } from './common.mjs'
 import { idempotent } from './idempotency.mjs'
-import { denied, previewBoundary, scopedPolicies } from './data_boundary.mjs'
+import { insertCheckpoint } from './checkpoints.mjs'
+import { oaLink, oaRequirement, readCheckpoint, resolveCheckpointRule, tiers } from './checkpoint_rules.mjs'
+import { auditBoundary, denied, loadClassifications, previewBoundary, recordBoundaryEvent, scopedPolicies } from './data_boundary.mjs'
 import { channels, mcpTool, object, policy, rejectSecrets, safeConfig } from './unified_connectors.mjs'
 
 export const studioRoutes = [
@@ -99,6 +101,39 @@ export async function saveConnector(c, ctx, current) {
   return result.rows[0]
 }
 
+async function dispatchGate(c, ctx, connector, { input,policies,preview,tool }) {
+  const { tenant_id,body } = ctx
+  const { room_id = null,checkpoint_id } = body
+  const { connector_id,connector_type,connector_key } = connector
+  const action_type = required(body.action_type ?? 'connector_dispatch:' + connector_type)
+  const rule = await resolveCheckpointRule(c,tenant_id,action_type,[connector_key,connector_type])
+  const { risk_tier } = rule
+  if (risk_tier === 'G0_AUTO') return
+  const link = oaLink(body)
+  const require_oa_approval = oaRequirement(link,rule,risk_tier)
+  // Bind intercepted requests to the connector and reviewed content. A later
+  // change to the payload or to its recipient projection requires a new review.
+  const dispatch_digest = digest([connector_id,connector.mode,connector.config_safe,tool,body.payload,preview.recipient_preview])
+  if (field(checkpoint_id)) {
+    const approved = await readCheckpoint(c,tenant_id,checkpoint_id)
+    const binding = approved?.evidence_payload.dispatch_digest
+    const sameLink = !link.oa_ref || Object.entries(link.oa_ref).every(([name,value]) =>
+      value === undefined || approved?.oa_ref?.[name] === value)
+    if (approved?.status === 'approved' && approved.action_type === action_type && approved.room_id === room_id &&
+        tiers.indexOf(approved.risk_tier) >= tiers.indexOf(risk_tier) && (!binding || binding === dispatch_digest) &&
+        sameLink && (approved.risk_tier !== 'G2_STRICT_SOD' || approved.oa_approval_status === 'approved' ||
+          (!require_oa_approval && approved.oa_approval_status === 'not_required'))) return
+  }
+  const evidence = previewBoundary({ ...input,forStorage:true },policies)
+  const checkpoint = await insertCheckpoint(c,ctx,{ room_id,risk_tier,action_type,require_oa_approval,oa_ref:link.oa_ref,
+    reason_summary:'请核对发送通道、接收范围和脱敏后的内容。',irreversible_impact:'接收方可保留副本。',
+    evidence:{ connector_id,connector_type,dispatch_digest,detected_level:preview.detected_level,
+      recipient_preview:evidence.recipient_preview,redacted_fields:evidence.redacted_fields,decision:preview.decision } })
+  await auditBoundary(c,ctx,connector_id,'CHECKPOINT_REQUIRED',{ checkpoint_id:checkpoint.checkpoint_id,risk_tier })
+  return { status:409,headers:{},body:{ code:'CHECKPOINT_REQUIRED',checkpoint_id:checkpoint.checkpoint_id,
+    checkpoint,risk_tier,require_oa_approval,dispatched:false,dispatch_calls:0,trace_id:ctx.trace_id } }
+}
+
 async function mutate(c, ctx, current) {
   const { tenant_id,resource,route } = ctx
   if (route === 'heartbeatAgent') {
@@ -119,14 +154,31 @@ async function mutate(c, ctx, current) {
     [tenant_id,resource,health.health_status])
     return { ...identity,...health,...row }
   }
-  const { payload } = ctx.body
+  const { payload,room_id = null,explicit_level } = ctx.body
   if (!Array.isArray(payload)) object(payload)
   const refs = [connector_id,current.connector_key,connector_type]
   const scopes = refs.map(ref => ['connector',ref])
-  let tool
+  if (room_id !== null) {
+    if (!field(room_id)) fail(400,'invalid_room_id')
+    const room = await c.query('SELECT 1 FROM pcx.room WHERE tenant_id=$1 AND room_id=$2',[tenant_id,room_id])
+    if (!room.rowCount) fail(404,'room_not_found')
+    scopes.push(['room',room_id])
+  }
+  const classifications = await loadClassifications(c,tenant_id)
+  let tool,content = payload
   if (connector_type === 'mcp') {
     if (Array.isArray(payload)) fail(400,'invalid_mcp_payload')
-    tool = mcpTool(current,payload,ctx.body)
+    try { tool = mcpTool(current,payload,ctx.body) }
+    catch (error) {
+      if (error.code !== 'MCP_TOOL_FORBIDDEN') throw error
+      const preview = previewBoundary({ payload,classifications,explicit_level })
+      await recordBoundaryEvent(c,ctx,{ preview,room_id,connector_id,channel_type:connector_type,
+        policies:{ max_outbound_level:current.config_safe.max_data_level },action_taken:'blocked' })
+      return denied(c,ctx,connector_id,error.code)
+    }
+    // The allowlisted tool is routing metadata. Only its arguments are content.
+    const { tool:ignored,tool_name,...args } = payload
+    content = args
     scopes.push(...refs.map(ref => ['mcp',ref]),['mcp',tool])
   }
   const policies = await scopedPolicies(c,tenant_id,scopes)
@@ -134,10 +186,18 @@ async function mutate(c, ctx, current) {
   policies.push({ redaction_fields:policy(current.redaction_policy).strip_fields,
     max_outbound_level:tool ? current.config_safe.max_data_level : 'L4_SECRET_ISOLATED',
     block_on_violation:!!tool && policies.some(p => p.block_on_violation) })
-  const preview = previewBoundary({ payload },policies)
-  if (preview.blocked) return denied(c,ctx,connector_id,'DATA_BOUNDARY_BLOCKED',preview)
+  const input = { payload:content,classifications,explicit_level }
+  const preview = previewBoundary(input,policies)
+  const event = { preview,policies,room_id,connector_id,channel_type:connector_type }
+  if (preview.blocked) {
+    await recordBoundaryEvent(c,ctx,event)
+    return denied(c,ctx,connector_id,'DATA_BOUNDARY_BLOCKED',{ ...preview,dispatched:false,dispatch_calls:0 })
+  }
+  const held = await dispatchGate(c,ctx,current,{ input,policies,preview,tool })
+  await recordBoundaryEvent(c,ctx,{ ...event,action_taken:held ? 'blocked' : undefined })
+  if (held) return held
   const receipt = await adapter.dispatch(current,preview.redacted_payload,ctx.key,tool)
-  return { ...identity,simulated:mode === 'mock',redacted_fields:preview.redacted_fields,
+  return { ...identity,simulated:mode === 'mock',dispatched:receipt.accepted,dispatch_calls:1,redacted_fields:preview.redacted_fields,
     detected_level:preview.detected_level,exceeds_limit:preview.exceeds_limit,decision:preview.decision,
     payload_sent:receipt.accepted ? preview.redacted_payload : null,receipt }
 }
@@ -170,13 +230,8 @@ export async function studioRequest(c, ctx) {
   } else rejectSecrets(body)
   if (ctx.key) rejectSecrets(ctx.key)
   const run = async () => {
-    let result
-    try { result = await mutate(c,ctx,current) }
-    catch (error) {
-      if (error.code === 'MCP_TOOL_FORBIDDEN') return denied(c,ctx,resource,error.code)
-      throw error
-    }
-    if (result.status === 403) return result
+    const result = await mutate(c,ctx,current)
+    if (result.status === 403 || result.status === 409) return result
     const outcome = result.status ?? result.health_status ?? (result.receipt.accepted ? 'accepted' : 'disconnected')
     await c.query(`INSERT INTO pcx.audit_log(tenant_id,event_id,actor_ref,operation,object_ref,outcome,evidence_ref)
       VALUES ($1,$2,$3,$4,$5,$6,$7)`,[tenant_id,randomUUID(),ctx.actor,route,result.agent_id ?? result.connector_id,

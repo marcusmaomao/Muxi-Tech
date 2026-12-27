@@ -50,7 +50,8 @@ export function policy(input = {}) {
 
 export function redact(payload, input) {
   rejectSecrets(payload,{ redactText:true })
-  const { redacted_payload,redacted_fields } = previewBoundary({ payload },{
+  // The legacy helper reports stripped keys separately from inline text masks.
+  const { redacted_payload,redacted_fields } = previewBoundary({ payload,reportInlineFields:false },{
     redaction_fields:policy(input).strip_fields,block_on_violation:false
   })
   return { payload_sent:redacted_payload,redacted_fields }
@@ -117,8 +118,11 @@ class McpAdapter extends ChannelAdapter {
 
   dispatch(connector, payload, key, selected) {
     const tool = mcpTool(connector,payload,{ tool:selected })
-    const safe = redact(payload,connector.redaction_policy)
-    return { ...super.dispatch(connector,{ tool,payload:safe.payload_sent },key),tool }
+    // Studio supplies the selected tool separately after tenant classification.
+    // Direct calls still apply mandatory redaction and reject credentials.
+    rejectSecrets(payload,{ redactText:true })
+    const content = selected === undefined ? redact(payload,connector.redaction_policy).payload_sent : payload
+    return { ...super.dispatch(connector,{ tool,payload:content },key),tool }
   }
 }
 
