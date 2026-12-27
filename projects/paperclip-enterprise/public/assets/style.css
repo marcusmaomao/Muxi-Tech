@@ -40,3 +40,26 @@ pre:not(:empty) { padding:16px; background:#f4f7f9; max-height:330px; overflow:a
 #ledger span { float:right; font-weight:bold }
 @media(max-width:1130px) { main { grid-template-columns:minmax(0,1fr) 310px } nav { grid-column:1/-1; display:flex; flex-wrap:wrap } nav button { width:auto } nav small { display:none } .fields { grid-template-columns:repeat(2,minmax(0,1fr)) } }
 @media(max-width:800px) { main { display:block } aside { margin-top:14px } article,aside { padding:15px } #banner { font-size:12px } }
+[hidden] { display:none !important }
+nav, #room-info { overflow-wrap:anywhere }
+nav h2 { font-size:14px; margin:12px 0 6px; padding:12px 10px 0 }
+nav button { padding:8px 12px }
+#inbox-count,.badge { display:inline-block; border-radius:6px; font-size:12px; background:#e4effb; color:#215281; padding:2px 8px; margin-right:6px }
+#inbox-count { color:white; background:var(--teal) }
+#needs-you,#room-list { max-height:155px; overflow:auto; font-size:13px; color:#587384 }
+#needs-you button { color:#97500c; background:#fff3de }
+#timeline { min-height:300px; max-height:46vh; overflow:auto; padding:8px 6px }
+.note { padding:15px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere }
+.note time { float:right; color:#61778a; font-size:12px }
+.note p { color:#173347; margin:7px 0 2px }
+.note.question { background:#f3f8ff; padding:14px; border-left:3px solid #3976bf }
+.agent,.dispatch { background:#f3ebff; color:#773f99 }
+.system,.receipt,.synced { background:#dff6ec; color:#14674b }
+.feishu,.approval,.failed,.drifted_paused { background:#ffedcd; color:#8a4612 }
+#composer { border:0; border-radius:10px; padding:1px 14px; margin:20px 0 0; background:#f2f6f8; min-width:0 }
+#mode,#compose { width:auto }
+#room-info,#dispatch-note { font-size:13px; color:#476173 }
+#room-info button { padding:6px 9px; font-size:13px; min-height:34px }
+#roster { line-height:1.9 }
+#delivery { color:var(--teal) }
+button:disabled { opacity:.55; cursor:default }

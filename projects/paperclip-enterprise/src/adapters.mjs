@@ -1,3 +1,4 @@
+import { createLiveFeishuBridge, createMockFeishuBridge } from './feishu_bridge.mjs'
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { canonical } from './common.mjs'
 
@@ -107,5 +108,6 @@ export function mockAdapters(fault = () => {}, signingKey = process.env.PCX_OA_S
     }
     return ledger('notify',payload.registration_id)
   }
-  return { calls, paperclip, oa, ledger }
+  const feishu = process.env.FEISHU_BRIDGE_MODE === 'live' ? createLiveFeishuBridge() : createMockFeishuBridge()
+  return { calls, paperclip, oa, ledger, feishu }
 }

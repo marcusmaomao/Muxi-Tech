@@ -8,6 +8,7 @@ import { authenticate, hasRole } from './auth.mjs'
 import { canonical, fail, field, validDay } from './common.mjs'
 import { idempotent } from './idempotency.mjs'
 import { getOperation, getDiff, requireDirectoryRole, write } from './directory.mjs'
+import { bridgeRequest, groupScope } from './feishu_bridge.mjs'
 import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
 import { postMessage, listMessages, askQuestion, answerQuestion, needsYou } from './collab.mjs'
@@ -44,6 +45,14 @@ internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/questions$/,'askQuestion')
 internal('POST',/^\/v1\/internal\/questions\/([^/]+)\/answer$/,'answerQuestion',[{ employee: [] }])
 internal('GET',/^\/v1\/internal\/inbox\/needs-you$/,'needsYou',[{ employee: [] }])
 
+const employees = [{ employee: [] }]
+internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge$/,'getFeishuBridge',employees)
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge\/retry$/,'retryFeishuBridge',employees)
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge\/reconcile$/,'reconcileFeishuBridge',employees)
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge\/outbound$/,'outboundFeishuBridge')
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/guests\/([^/]+)\/approve$/,'approveGuest',employees)
+internal('POST',/^\/v1\/internal\/feishu\/events$/,'feishuEvent')
+
 function timestamp(s) {
   return validDay(s.slice(0, 10)) &&
     /^T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(s.slice(10)) &&
@@ -61,7 +70,7 @@ async function input(req, op) {
     chunks.push(part)
   }
   if (!size) {
-    if (op.operationId === 'notify') return {}
+    if (['notify','retryFeishuBridge','reconcileFeishuBridge','approveGuest'].includes(op.operationId)) return {}
     if (op.requestBody || (op.internal && req.method === 'POST')) fail(422, 'missing_body')
     return
   }
@@ -102,8 +111,9 @@ function validInput(rule, value) {
 
 async function dispatch(req, pool, secret, trace_id, adapters) {
   const path = req.url.split('?')[0]
-  if (req.method === 'POST' && path.startsWith('/workbench/')) {
-    const body = await input(req, { internal: true, requestBody: true })
+  if ((req.method === 'POST' && (path.startsWith('/workbench/') || path === '/_demo/feishu/fault')) ||
+      (req.method === 'GET' && path === '/_demo/rooms')) {
+    const body = req.method === 'GET' ? {} : await input(req, { internal: true, requestBody: true })
     return workbench(req,path,pool,secret,adapters,body,callback => dispatch(callback,pool,secret,trace_id,adapters))
   }
   if (req.method === 'GET' && path === '/healthz') {
@@ -115,6 +125,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   if (!route) fail(404, 'route_not_found')
   const { op, pattern } = route
   const auth = authenticate(req.headers.authorization, secret)
+  if (auth.kind === 'external_guest') fail(403,'external_guest_forbidden')
   if (!op.security.some(s => Object.hasOwn(s, auth.kind))) fail(403, 'forbidden')
   if (['previewDirectory','publishDirectory'].includes(op.operationId)) requireDirectoryRole(auth,op.operationId)
   if (auth.kind === 'employee' && ['listCosts','addCost'].includes(op.operationId) &&
@@ -122,6 +133,8 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     fail(403,'forbidden')
   const isQuote = quoteRoutes.includes(op.operationId)
   let [,id,number] = pattern.exec(path)
+  const guestId = op.operationId === 'approveGuest' ? number : undefined
+  if (guestId) number = undefined
   if (number) {
     try { id = decodeURIComponent(id) } catch { fail(422,'invalid_id') }
     if (!/^[1-9]\d*$/.test(number) || !Number.isSafeInteger(Number(number))) fail(422,'invalid_version')
@@ -134,6 +147,12 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const ctx = { ...auth, trace_id, body, route: op.operationId, resource: id || body?.external_id || '',
     key: req.headers['idempotency-key'], match: id && body ? req.headers['if-match'] : undefined }
+  if (guestId) ctx.guest_id = guestId
+  if (roomWrites.includes(ctx.route)) {
+    ctx.feishu = adapters.feishu
+    const scope = req.headers['x-feishu-group-scope']
+    if (scope !== undefined && ctx.route !== 'decideSeat') ctx.group_scope = groupScope(scope)
+  }
   if (number) Object.assign(ctx,{ business_no: id, version_no: Number(number), resource: JSON.stringify([id,number]) })
   if (ctx.route === 'registerQuote') return registerQuote(pool,ctx,adapters)
   const app = op.internal || isQuote || req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
@@ -157,6 +176,8 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (ctx.route.endsWith('FeishuBridge') || ['feishuEvent','approveGuest'].includes(ctx.route))
+      return bridgeRequest(client,ctx,adapters.feishu)
     if (ctx.route === 'postMessage') return postMessage(client,ctx)
     if (ctx.route === 'listMessages') return listMessages(client,ctx,new URL(req.url,'http://localhost').searchParams)
     if (ctx.route === 'askQuestion') return askQuestion(client,ctx)

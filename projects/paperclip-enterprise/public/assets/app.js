@@ -12,21 +12,22 @@ for (const node of document.querySelectorAll('[id]')) node.dataset.testid = node
 const form = document.querySelector('form')
 form.onsubmit = e => e.preventDefault()
 for (const button of form.querySelectorAll('button')) button.type = 'button'
-const panels = ['directory','room','tasks','quote','register','audit']
+const panels = ['collab','directory','room','tasks','quote','register','audit']
 function tab(name) {
+  $('room-info').hidden = name !== 'collab'
   for (const item of panels) {
     $(['audit','register'].includes(item) ? item + '-panel' : item).hidden = item !== name
     $('nav-' + item).setAttribute('aria-current', String(item === name))
   }
 }
 for (const name of panels) $('nav-' + name).onclick = () => tab(name)
-tab('directory')
+tab('collab')
 
 let bearer, tenant, actor, seq = 0, lastStatus
 let manifest, diff, plan, room, task, assignee, preview, receipt, drop = false
 const rooms = new Map(), frozenTags = new Map()
 const action = 'register_quote'
-const employee = () => value('role') === 'employee'
+const employee = () => value('role') !== 'worker'
 const now = () => new Date().toISOString()
 const id = () => crypto.randomUUID()
 const path = (no, v) => '/v1/cases/' + encodeURIComponent(no) + '/versions/' + v
@@ -34,14 +35,15 @@ const current = () => path(value('business'),Number(value('version')))
 const lookup = () => path(value('lookup'),Number(value('lookup-version')))
 const reapprove = () => '需新建 V' + ((receipt?.data.version_no || Number(value('version'))) + 1) + ' 重新审批'
 
-async function request(url, body, { auth = bearer, etag, idem } = {}) {
+async function request(url, body, { auth = bearer, etag, idem, scope, background } = {}) {
   const headers = { 'Content-Type': 'application/json' }
+  if (scope) headers['x-feishu-group-scope'] = scope
   if (auth) headers.Authorization = 'Bearer ' + auth
   if (body && url.startsWith('/v1/')) headers['Idempotency-Key'] = idem || id()
   if (etag) headers['If-Match'] = etag
   const res = await fetch(url, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body) })
   const data = await res.json()
-  lastStatus = res.status
+  if (!background) lastStatus = res.status
   if (!res.ok) throw Object.assign(new Error(data.code + ' · ' + data.reason), { code: data.code })
   if (data.trace_id) $('trace').value = data.trace_id
   return { data, etag: res.headers.get('ETag') }
@@ -107,6 +109,7 @@ function reset() {
   const selected = value('tenant')
   form.reset()
   $('tenant').value = selected
+  selectedRoom = mock = undefined
   rooms.clear()
   frozenTags.clear()
   manifest = diff = plan = room = task = assignee = undefined
@@ -116,16 +119,19 @@ function reset() {
   for (const name of ['members','task-result','history','directory-result','ledger','trace-result','telemetry','actor'])
     show(name,'')
   $('amount').disabled = false
-  tab('directory')
+  $('mode').onchange()
+  tab('collab')
 }
 function switchSession() {
   return perform('切换身份',async () => {
     if (tenant !== value('tenant')) reset()
     tenant = value('tenant')
-    actor = employee() ? 'U01' : 'worker-1'
+    $('compose').value = ''
+    actor = employee() ? (value('role') === 'employee' ? 'U01' : value('role')) : 'worker-1'
     bearer = null
-    bearer = await session(value('role'),actor)
-    show('actor',employee() ? 'U01 · 申请与审批演练，禁止登记' : 'worker-1 · 受控登记与对账')
+    bearer = await session(employee() ? 'employee' : 'worker',actor)
+    show('actor',employee() ? actor + ' · 禁止登记' : 'worker-1 · 受控登记与对账')
+    await refreshRooms()
     return tenant + ' / ' + actor
   })
 }
@@ -165,7 +171,10 @@ async function readPlan(ref, auth) {
 bind('propose',async () => {
   const auth = await as('U04')
   const business_no = value('room-business')
-  const op = await request(plans,{ business_no,project_ref:'P-09',instruction:'核对报价',bridge:'none' },{ auth })
+  const scope = value('group-scope')
+  const bridge = scope === 'none' ? 'none' : 'feishu'
+  const op = await request(plans,{ business_no,project_ref:'P-09',instruction:'核对报价',bridge },
+    { auth,scope:bridge === 'none' ? undefined : scope })
   room = task = undefined
   show('task-result','')
   await readPlan(op.data.resource_ref,auth)
@@ -181,12 +190,13 @@ bind('confirm',async () => {
   await request(plans + '/' + plan.data.plan_id + '/confirm',
     { seats:plan.data.members.map(s => s.seat_id),scope_version:plan.data.scope_version },{ auth,etag:plan.etag })
   await reloadPlan(auth)
+  await refreshRooms()
 })
 async function readRoom() {
   const auth = await as('U04')
   await reloadPlan(auth)
   room = await request('/v1/rooms/' + plan.data.plan_id,undefined,{ auth })
-  rooms.set(plan.business,room.data.room_ref)
+  await refreshRooms(room.data.room_ref)
   show('members',room.data.state + ' · ' + plan.business + '\n' + $('members').textContent)
 }
 bind('consent',async () => {
@@ -353,4 +363,201 @@ bind('add-cost',async () => {
     amount_fen:amount,rmb_fen:amount,is_retry:false })
   await costs()
 })
+
+let selectedRoom, mock, questions = []
+const roomPath = () => '/v1/internal/rooms/' + selectedRoom.room_id
+const bridgePath = () => roomPath() + '/feishu-bridge'
+function control(label, testId, work) {
+  const button = element('button',label,testId)
+  button.type = 'button'
+  button.onclick = () => perform(label,work)
+  return button
+}
+function badge(label, style) {
+  const node = element('span',label)
+  node.className = 'badge ' + style
+  return node
+}
+
+async function refreshRooms(preferred = selectedRoom?.room_id) {
+  for (const name of ['room-list','needs-you','timeline','roster','bridge-status','guests','delivery','question-target'])
+    $(name).replaceChildren()
+  for (const name of ['bridge-retry','drift','bridge-check','bridge-fix','guest-post','outbound','fail-chat'])
+    $(name).hidden = true
+  selectedRoom = undefined
+  $('composer').disabled = true
+  show('room-title','房间协作')
+  show('inbox-count','0')
+  show('timeline',employee() ? '发布组织目录后，前往建房规划邀请成员。' : '请选择员工视角进入房间。')
+  if (!employee()) return
+  const { data } = await request('/_demo/rooms')
+  if (!data.mock && mock !== false) $('group-scope').value = 'none'
+  mock = data.mock
+  show('bridge-mode',mock ? ' · 飞书模拟' : ' · 飞书实时模式，建群与推送会调用真实接口')
+  $('fail-chat').hidden = !mock
+  selectedRoom = data.rooms.find(r => r.room_id === preferred) || data.rooms[0]
+  for (const r of data.rooms) {
+    rooms.set(r.business_no,r.room_id)
+    const button = control(r.project_ref + '  /  ' + r.business_no,'room-' + r.business_no,() => openRoom(r.room_id))
+    button.setAttribute('aria-current',String(r === selectedRoom))
+    $('room-list').append(button)
+  }
+  if (!selectedRoom) show('room-list','暂无房间')
+  const { data: inbox } = await request('/v1/internal/inbox/needs-you')
+  renderInbox(inbox)
+  if (!selectedRoom) return
+  const { business_no, project_ref, owner_id, members } = selectedRoom
+  show('room-title',business_no + ' · ' + project_ref)
+  $('composer').disabled = false
+  $('roster').append(element('div',owner_id + ' · 房主 / 显式派工'))
+  const humans = [owner_id]
+  for (const m of members) {
+    if (!m.agent) humans.push(m.owner)
+    $('roster').append(element('div',m.agent ? m.agent + ' · 技术读取 / 责任人 ' + m.owner : m.owner + ' · 真人成员'))
+  }
+  for (const person of humans) $('question-target').append(element('option',person))
+  const { data: timeline } = await request(roomPath() + '/messages')
+  renderTimeline(timeline)
+  renderBridge((await request(bridgePath())).data)
+}
+
+async function openRoom(ref) {
+  $('compose').value = ''
+  tab('collab')
+  await refreshRooms(ref)
+}
+
+function renderInbox(inbox) {
+  $('needs-you').replaceChildren()
+  questions = inbox.open_questions
+  const count = questions.length + inbox.pending_seat_consents.length
+  show('inbox-count',count)
+  if (!count) show('needs-you','暂无待办')
+  for (const q of questions) $('needs-you').append(control(q.prompt,'inbox-question',() => openRoom(q.room_id)))
+  for (const seat of inbox.pending_seat_consents) $('needs-you').append(control(seat.business_no + ' · ' + seat.role_code,
+    'inbox-seat',async () => {
+      tab('room')
+      await readPlan(seat.plan_id,await as('U04'))
+      plan.business = seat.business_no
+      $('room-business').value = seat.business_no
+    }))
+}
+
+function renderTimeline(timeline) {
+  $('timeline').replaceChildren()
+  for (const message of timeline.messages) renderMessage(message)
+  if (!timeline.messages.length) show('timeline','暂无消息，开始第一条讨论吧。')
+  $('timeline').scrollTop = $('timeline').scrollHeight
+}
+
+// Poll only the visible room. Ignore replies from an earlier identity or room.
+async function pollRoom() {
+  const room = selectedRoom
+  try {
+    if (!room || document.hidden || $('collab').hidden || form.inert) return
+    const [timeline,inbox] = await Promise.all([roomPath() + '/messages','/v1/internal/inbox/needs-you']
+      .map(url => request(url,undefined,{ background:true })))
+    if (room !== selectedRoom || form.inert || $('collab').hidden ||
+        [...$('timeline').querySelectorAll('input')].some(input => input.value || input === document.activeElement)) return
+    renderInbox(inbox.data)
+    if (timeline.data.messages.length !== $('timeline').children.length) renderTimeline(timeline.data)
+    show('reload','刷新动态')
+  } catch {
+    if (room === selectedRoom) show('reload','更新失败 · 重试')
+  } finally {
+    setTimeout(pollRoom,5000)
+  }
+}
+
+function renderMessage(m) {
+  const row = element('div','')
+  row.className = 'note'
+  const type = m.source_channel.startsWith('feishu') ? 'feishu' : m.sender_type
+  const labels = { human:'真人',agent:'Agent',system:'系统委派回执',feishu:'飞书入站' }
+  row.append(element('time',new Date(m.created_at).toLocaleTimeString()),badge(labels[type],type),
+    badge(m.kind,m.kind),element('span',m.sender_ref),element('p',m.body))
+  if (m.meta.question_id && !m.meta.answer) {
+    row.className += ' question'
+    row.append(element('small','向 ' + m.mentions.join('、') + ' 提问'))
+    const q = questions.find(q => q.question_id === m.meta.question_id)
+    if (q) {
+      const input = element('input','','answer')
+      input.placeholder = '输入你的回答'
+      row.append(input,control('提交回答','answer-submit',() => updateRoom(
+        '/v1/internal/questions/' + q.question_id + '/answer',{ answer_text:input.value })))
+    }
+  }
+  $('timeline').append(row)
+}
+
+function renderBridge({ bridge, guests, outbox }) {
+  if (!bridge) return show('bridge-status','此房间未启用飞书')
+  const { group_scope, sync_status, push_paused, last_error } = bridge
+  $('bridge-status').append(badge(sync_status,sync_status),element('span',group_scope),
+    element('div',push_paused ? '推送暂停 · ' + last_error : '推送正常'))
+  $('bridge-retry').hidden = sync_status !== 'failed'
+  $('drift').hidden = !mock || !bridge.chat_id
+  $('bridge-check').hidden = !bridge.chat_id
+  $('bridge-fix').hidden = !mock || sync_status !== 'drifted_paused'
+  $('guest-post').hidden = !mock || group_scope !== 'external_customer' || !bridge.chat_id
+  $('outbound').hidden = !mock || group_scope !== 'external_customer'
+  $('outbound').disabled = push_paused
+  for (const guest of guests) {
+    $('guests').append(element('div',guest.display_name + ' · ' + guest.approval_status))
+    if (guest.approval_status === 'pending_first_post') $('guests').append(control('批准访客','approve-guest',
+      () => updateRoom(roomPath() + '/guests/' + guest.guest_id + '/approve',{})))
+  }
+  if (outbox.length) show('delivery',outbox[0].status + ' · ' + JSON.stringify(outbox[0].payload_redacted))
+}
+
+async function updateRoom(url, body, options) {
+  await request(url,body,options)
+  const status = lastStatus
+  await refreshRooms()
+  lastStatus = status
+}
+bind('reload',() => refreshRooms())
+$('nav-collab').onclick = () => {
+  tab('collab')
+  return perform('刷新动态',() => refreshRooms())
+}
+$('mode').onchange = () => {
+  const dispatch = value('mode') === 'dispatch'
+  $('target-label').hidden = value('mode') !== 'question'
+  $('dispatch-note').hidden = !dispatch
+  $('compose').placeholder = dispatch ? '输入工作单引用' : '输入消息，@ 提及不会自动派工'
+  show('send',dispatch ? '确认派工' : value('mode') === 'question' ? '提交问题' : '发送')
+}
+bind('send',async () => {
+  const text = value('compose')
+  if (!text) return '请先填写内容'
+  if (value('mode') === 'question') {
+    await updateRoom(roomPath() + '/questions',{ prompt:text,target_person_id:value('question-target') })
+  } else if (value('mode') === 'dispatch') {
+    const { room_id, business_no, owner_id } = selectedRoom
+    if (actor !== owner_id) return '仅房主可派工'
+    const url = '/v1/rooms/' + room_id
+    const { etag } = await request(url)
+    await updateRoom(url + '/work-orders',{ business_no,version_no:Number(value('task-version')),
+      tasks:[{ key:'review',needs:[],agent_ref:'worker-1',input_refs:[text] }] },{ etag })
+  } else await updateRoom(roomPath() + '/messages',{ body:text,client_msg_id:id() })
+  $('compose').value = ''
+})
+const fault = action => request('/_demo/feishu/fault',{ action,room_id:selectedRoom?.room_id })
+bind('fail-chat',async () => { await fault('failNextCreateChat') })
+bind('drift',async () => { await fault('injectDriftMembers') })
+bind('bridge-retry',() => updateRoom(bridgePath() + '/retry',{}))
+bind('bridge-check',() => updateRoom(bridgePath() + '/reconcile',{}))
+bind('bridge-fix',async () => {
+  await fault('clearDriftMembers')
+  await updateRoom(bridgePath() + '/reconcile',{})
+})
+bind('guest-post',() => updateRoom('/v1/internal/feishu/events',{
+  room_id:selectedRoom.room_id,external_event_id:id(),sender_open_id:'visitor',sender_name:'客户代表',
+  company_label:'客户企业',is_external_guest:true,text:'请确认交付日期。'
+}))
+bind('outbound',() => updateRoom(bridgePath() + '/outbound',{
+  message_kind:'discussion',text:'交付计划已确认',payload:{ cost_fen:100,details:{ margin_rate:15,oa_instance:'demo' } }
+}))
 switchSession()
+setTimeout(pollRoom,5000)
