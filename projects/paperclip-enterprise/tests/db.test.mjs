@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl','013_r9_workflow_and_templates','014_r10_strict_boundary_and_rules','015_r11_skill_registry_and_workflow_exec'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors','012_r8_data_boundary_and_hitl','013_r9_workflow_and_templates','014_r10_strict_boundary_and_rules','015_r11_skill_registry_and_workflow_exec','016_r12_cn_im_and_template_bundles'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -627,5 +627,56 @@ test('R11 registry and versions require both tenant boundaries and grant job and
     assert.equal((await query('app',update)).rowCount,1)
     assert.equal((await query('app',remove)).rowCount,1)
     assert.deepEqual((await db.tx('t_beta',c => c.query(read),'app')).rows,[{ tenant_id:'t_beta' }])
+  }
+})
+
+test('R12 permits only registered IM channels and upgrades existing tenant grants on replay', async () => {
+  // The R8 replay above reinstalls its historical connector constraint. Reapply 016 as an upgrade.
+  const version = '016_r12_cn_im_and_template_bundles'
+  await db.admin.query('REVOKE ALL ON pcx.solution_bundle_log FROM pcx_app_t_alpha')
+  const { rows } = await db.admin.query('DELETE FROM public.pcx_schema_migrations WHERE version=$1 RETURNING sha256',[version])
+  assert.equal(rows.length,1)
+  await migrate(db.admin)
+  await migrate(db.admin)
+  assert.deepEqual((await db.admin.query('SELECT sha256 FROM public.pcx_schema_migrations WHERE version=$1',[version])).rows,rows)
+  const insert = type => db.tx('t_alpha',c => c.query(`INSERT INTO pcx.channel_connector
+    (tenant_id,connector_id,connector_key,connector_type,display_name,created_by)
+    VALUES ('t_alpha','r12-'||$1,'r12-'||$1,$1,$1,'demo')`,[type]),'app')
+  for (const type of ['feishu','dingtalk','dingtalk_webhook','wecom','wecom_webhook','wechat_kf','wechat_service_account'])
+    assert.equal((await insert(type)).rowCount,1)
+  for (const type of ['wechat_personal','wechat_hook','itchat','wechaty','wechat_bot_hook'])
+    await assert.rejects(insert(type),{ code:'23514' })
+
+  await db.tx('t_alpha',async c => {
+    assert.equal((await c.query("SELECT 1 FROM pcx.channel_connector WHERE connector_id LIKE 'r12-%'")).rowCount,7)
+    await c.query('SELECT 1 FROM pcx.solution_bundle_log')
+  },'app')
+})
+
+test('R12 bundle history is append-only, tenant isolated and read-only for job and audit', async () => {
+  const table = 'pcx.solution_bundle_log'
+  const flags = await db.admin.query('SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid=$1::regclass',[table])
+  assert.deepEqual(flags.rows,[{ relrowsecurity:true,relforcerowsecurity:true }])
+  const insert = `INSERT INTO pcx.solution_bundle_log(tenant_id,id,action,bundle_sha256,actor)
+    VALUES ($1,$2,$3,'fixture-a','demo') RETURNING bundle_version,summary_json`
+  const query = (role,sql,params) => db.tx('t_alpha',c => c.query(sql,params),role)
+  const read = 'SELECT tenant_id FROM pcx.solution_bundle_log'
+  for (const t of tenants) {
+    const log = await db.tx(t,c => c.query(insert,[t,'shared','export']),'app')
+    assert.deepEqual(log.rows,[{ bundle_version:'pcx-bundle/v1',summary_json:{} }])
+  }
+  await assert.rejects(query('dir',read),{ code:'42501' })
+  await assert.rejects(query('app',insert,['t_beta','other','import_apply']),{ code:'42501' })
+  await assert.rejects(query('app',insert,['t_alpha','other','other']),{ code:'23514' })
+  await assert.rejects(query('app',insert,['t_alpha','shared','import_apply']),{ code:'23505' })
+  for (const role of ['app','job','audit']) {
+    await db.tx('t_alpha',async c => {
+      assert.deepEqual((await c.query(read)).rows,[{ tenant_id:'t_alpha' }])
+      await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+      assert.equal((await c.query(read)).rowCount,0)
+    },role)
+    if (role !== 'app') await assert.rejects(query(role,insert,['t_alpha','other','import_dry_run']),{ code:'42501' })
+    for (const sql of ["UPDATE pcx.solution_bundle_log SET actor='other'",'DELETE FROM pcx.solution_bundle_log'])
+      await assert.rejects(query(role,sql),{ code:'42501' })
   }
 })

@@ -203,8 +203,10 @@ test('R7 reporting checks reject self and indirect cycles and missing parents', 
   assert.throws(() => checkReporting(rows,'lead','other'),{ status:404 })
 })
 
-test('R7 channel adapters simulate deterministically and fail closed for live delivery', async () => {
-  assert.deepEqual([...channels.keys()],['dingtalk','feishu','wecom','paperclip','oa','ledger','cli_bridge','mcp'])
+test('R7 channel adapters simulate deterministically and fail closed for live delivery', async t => {
+  setTestEnv(t,'PCX_CN_IM_LIVE_ENABLED','false')
+  assert.deepEqual([...channels.keys()],['feishu','dingtalk','dingtalk_webhook','wecom','wecom_webhook',
+    'wechat_kf','wechat_service_account','paperclip','oa','ledger','cli_bridge','mcp'])
   for (const [type,adapter] of channels) {
     const c = { connector_id:'demo',connector_type:type,mode:'mock',config_safe:type === 'mcp' ? { allowed_tools:['docs.search'] } : { group_id:'sales' } }
     assert.deepEqual(await adapter.testHealth(c),{ health_status:'mock_ready',simulated:true })
@@ -602,4 +604,153 @@ test('R11 the workflow boundary masks unknown input and inspects generated outpu
   assert.equal(blocked.data_level_detected,'L4_SECRET_ISOLATED')
   assert.equal(previewNode({ ...node,connector_level:'L2_INTERNAL' },output,[],input.data_level_detected)
     .boundary_decision,'block')
+})
+
+function setTestEnv(t,name,value) {
+  const previous = process.env[name]
+  t.after(() => {
+    if (previous === undefined) delete process.env[name]
+    else process.env[name] = previous
+  })
+  if (value === undefined) delete process.env[name]
+  else process.env[name] = value
+}
+
+test('R12 DingTalk signs the newline-delimited timestamp and encodes the MAC exactly once', async () => {
+  const { signDingtalkWebhook,verifyDingtalkSignature } = await import('../src/cn_im_adapters.mjs')
+  const { createHmac } = await import('node:crypto')
+  const stamp = 1700000000000, key = 'demo-sign-1'
+  const expected = encodeURIComponent(createHmac('sha256',key).update('1700000000000\ndemo-sign-1').digest('base64'))
+  assert.equal(signDingtalkWebhook(stamp,key),expected)
+  assert.ok(verifyDingtalkSignature(stamp,key,expected))
+  assert.ok(verifyDingtalkSignature(stamp,key,decodeURIComponent(expected)))
+  for (const signature of ['bad',null,'%',expected + 'x']) assert.equal(verifyDingtalkSignature(stamp,key,signature),false)
+  assert.equal(verifyDingtalkSignature(stamp + 1,key,expected),false)
+})
+
+test('R12 WeCom callback covers ciphertext and webhook text must be nonempty', async () => {
+  const { signWecomCallback,verifyWecomSignature,verifyWecomWebhookPayload } = await import('../src/cn_im_adapters.mjs')
+  const { createHash } = await import('node:crypto')
+  const expected = createHash('sha1').update('123demo-1fixture-asample-b').digest('hex')
+  assert.equal(signWecomCallback('fixture-a',123,'sample-b','demo-1'),expected)
+  assert.ok(verifyWecomSignature('fixture-a',123,'sample-b',expected,'demo-1'))
+  assert.equal(verifyWecomSignature('fixture-a',123,'sample-b',expected,'demo-2'),false)
+  assert.equal(verifyWecomSignature('fixture-a',123,'sample-b','short','demo-1'),false)
+  assert.ok(verifyWecomWebhookPayload({ msgtype:'text',text:{ content:'通知' } }))
+  for (const body of [null,{}, {msgtype:'other'}, {msgtype:'text',text:{ content:' ' }}])
+    assert.equal(verifyWecomWebhookPayload(body),false)
+})
+
+test('R12 official WeChat callbacks verify sorted fields on both compliant channels', async () => {
+  const { signWechatOfficial,verifyWechatOfficialSignature } = await import('../src/cn_im_adapters.mjs')
+  const { createHash } = await import('node:crypto')
+  const expected = createHash('sha1').update('123demo-1fixture-a').digest('hex')
+  assert.equal(signWechatOfficial('fixture-a',123,'demo-1'),expected)
+  assert.ok(verifyWechatOfficialSignature('fixture-a',123,'demo-1',expected))
+  assert.equal(verifyWechatOfficialSignature('fixture-a',123,'demo-2',expected),false)
+  assert.equal(verifyWechatOfficialSignature('fixture-a',123,'demo-1',null),false)
+})
+
+test('R12 only the two official WeChat connector names are accepted, and routing keys stay distinct from credentials', async () => {
+  const { assertCompliantConnectorType } = await import('../src/cn_im_adapters.mjs')
+  for (const name of ['wechat_personal','wechat_hook','wechat_bot_hook','itchat','wechaty','wechaty_personal','WeChat-Hook',
+    'wx_personal','个人微信'])
+    assert.throws(() => assertCompliantConnectorType(name),{ status:400,code:'unofficial_wechat_hook_forbidden' })
+  for (const type of channels.keys()) assert.equal(assertCompliantConnectorType(type),type)
+  assert.throws(() => assertCompliantConnectorType('unknown'),{ status:400,code:'invalid_connector_type' })
+  for (const field of ['key','app_key','signKey','webhook_url','webhookSign','sign','privateKey'])
+    assert.throws(() => rejectSecrets({ config_safe:[{ [field]:'fixture-a' }] }),{ status:400,code:'secret_field_forbidden' })
+  for (const note of ['https://example.invalid/?key=fixture-a','app_key=fixture-a','https://a:b@example.invalid/',
+    '{"app_key":"fixture-a"}'])
+    assert.throws(() => rejectSecrets({ note }),{ status:400,code:'secret_field_forbidden' })
+  rejectSecrets({ monkey:'demo' })
+  assert.deepEqual(safeConfig({ app_id:'demo',corp_id:'demo',chat_id:'team' },'feishu'),{ chat_id:'team' })
+  rejectSecrets({ agent_key:'demo',reports_to_agent_key:'lead',node_key:'step',skill_key:'read',connector_key:'demo' })
+})
+
+test('R12 live sends require explicit enablement and env credentials, and never expose provider errors', async t => {
+  setTestEnv(t,'PCX_CN_IM_LIVE_TENANT')
+  const { createCnImAdapter } = await import('../src/cn_im_adapters.mjs')
+  const connector = { connector_id:'demo',mode:'live' }
+  setTestEnv(t,'PCX_WECOM_WEBHOOK_URL')
+  const calls = []
+  const transport = async (url,init) => {
+    calls.push([url,init])
+    return Response.json({ errcode:1,errmsg:'fixture-a' })
+  }
+  const adapter = createCnImAdapter('wecom_webhook',{ transport,liveEnabled:true })
+  assert.deepEqual(await adapter.testHealth(connector),{ simulated:false,health_status:'disconnected',
+    readiness:'missing_env_credentials',detail:'missing_env_credentials' })
+  const missing = { accepted:false,reason:'missing_env_credentials' }
+  assert.deepEqual(await adapter.dispatch(connector,{ text:'通知' }),missing)
+  const endpoint = new URL('https://example.invalid/cgi-bin/webhook/send')
+  endpoint.searchParams.set('key','fixture-a')
+  process.env.PCX_WECOM_WEBHOOK_URL = endpoint.href
+  assert.deepEqual(await adapter.dispatch(connector,{ text:'通知' }),missing)
+  endpoint.hostname = 'qyapi.weixin.qq.com'
+  process.env.PCX_WECOM_WEBHOOK_URL = endpoint.href
+  const disabled = createCnImAdapter('wecom_webhook',{ transport,liveEnabled:false })
+  assert.deepEqual(await disabled.dispatch(connector,{ text:'通知' }),missing)
+  assert.equal((await adapter.dispatch({ ...connector,mode:'mock' },{ text:'通知' })).accepted,true)
+  assert.equal(calls.length,0)
+  const rejected = await adapter.dispatch(connector,{ text:'通知' })
+  assert.equal(rejected.accepted,false)
+  assert.doesNotMatch(JSON.stringify(rejected),/fixture-a/)
+  assert.equal(calls.length,1)
+  assert.deepEqual(JSON.parse(calls[0][1].body),{ msgtype:'text',text:{ content:'通知' } })
+  assert.equal(calls[0][1].redirect,'error')
+})
+
+test('R12 configured IM deliveries use only official endpoints and never echo provider data', async t => {
+  setTestEnv(t,'PCX_CN_IM_LIVE_TENANT')
+  const { cnIm,createCnImAdapter,verifyDingtalkSignature } = await import('../src/cn_im_adapters.mjs')
+  const apps = [
+    ['feishu',{ chat_id:'team' },'open.feishu.cn','/open-apis/im/v1/messages'],
+    ['dingtalk',{ group_id:'team' },'api.dingtalk.com','/v1.0/robot/groupMessages/send'],
+    ['wecom',{ touser:'reviewer',agent_id:1 },'qyapi.weixin.qq.com','/cgi-bin/message/send'],
+    ['wechat_kf',{ external_userid:'guest',open_kfid:'service' },'qyapi.weixin.qq.com','/cgi-bin/kf/send_msg'],
+    ['wechat_service_account',{ open_id:'guest' },'api.weixin.qq.com','/cgi-bin/message/custom/send'],
+    ['dingtalk_webhook',{},'oapi.dingtalk.com','/robot/send']
+  ]
+  for (const [type,config_safe,host,path] of apps) {
+    for (const name of cnIm.get(type).required_env_vars) setTestEnv(t,name,'demo-sign-1')
+    if (type === 'dingtalk_webhook') {
+      const endpoint = new URL('https://oapi.dingtalk.com/robot/send')
+      endpoint.searchParams.set('access_token','fixture-a')
+      process.env.PCX_DINGTALK_WEBHOOK_URL = endpoint.href
+    }
+    const requests = []
+    const transport = async (url,init) => {
+      requests.push({ url:new URL(url),init })
+      if (url.includes('/auth/')) return Response.json({ code:0,tenant_access_token:'fixture-a' })
+      if (url.includes('/oauth2/')) return Response.json({ accessToken:'fixture-a' })
+      if (init.method === 'GET') return Response.json({ access_token:'fixture-a' })
+      if (type === 'feishu') return Response.json({ code:0,data:{ message_id:'fixture-a' } })
+      if (type === 'dingtalk') return Response.json({ processQueryKey:'fixture-a' })
+      return Response.json({ errcode:0,errmsg:'fixture-a' })
+    }
+    const adapter = createCnImAdapter(type,{ liveEnabled:true,transport })
+    const connector = { mode:'live',config_safe:{ group_id:'unrelated',...config_safe,endpoint_url:'https://example.invalid' } }
+    const deliver = config_safe => adapter.dispatch({ mode:'live',config_safe },{ text:'通知' })
+    assert.deepEqual(await deliver({ ...config_safe,read_only:true }),{ accepted:false,reason:'read_only' })
+    if (type !== 'dingtalk_webhook') {
+      const wrong = type === 'dingtalk' ? { open_id:'guest' } : { group_id:'unrelated' }
+      assert.deepEqual(await deliver(wrong),{ accepted:false,reason:'invalid_recipient' })
+    }
+    assert.equal(requests.length,0)
+    const result = await adapter.dispatch(connector,{ text:'通知' },'once')
+    assert.equal(result.accepted,true,type)
+    assert.doesNotMatch(JSON.stringify(result),/fixture-a|demo-sign-1/)
+    assert.equal(requests.length,type === 'dingtalk_webhook' ? 1 : 2)
+    for (const { url,init } of requests) {
+      assert.equal(url.origin,'https://' + host)
+      assert.equal(init.redirect,'error')
+    }
+    const { url,init } = requests.at(-1)
+    assert.equal(url.pathname,path)
+    assert.match(init.body,/通知/)
+    assert.doesNotMatch(init.body,/unrelated/)
+    if (type === 'dingtalk_webhook') assert.ok(verifyDingtalkSignature(url.searchParams.get('timestamp'),
+      'demo-sign-1',url.searchParams.get('sign')))
+  }
 })

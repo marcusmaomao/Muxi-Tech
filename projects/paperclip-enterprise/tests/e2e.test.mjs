@@ -674,6 +674,112 @@ test('PCX-S6 · enterprise workbench', async t => {
   assert.ok(await by('skill-registry').isHidden())
   assert.equal(await by('skill-list').textContent(),'')
 
+  // Follow the customer guide from the workbench. Each jump loads the real view.
+  await role('employee')
+  await run('nav-collab')
+  assert.match(await read('demo-guide'),/1 分钟客户演示/)
+  for (const [step,target] of [['install','workflow-templates'],['boundary','boundary-demo'],
+    ['review','checkpoint-list'],['export','bundle-panel']]) {
+    await run('demo-' + step)
+    assert.ok(await by(target).isVisible())
+    assert.ok(await by(target).evaluate(node => node.classList.contains('demo-highlight')))
+    if (step === 'boundary') assert.match(await read('boundary-result'),/L3_CONFIDENTIAL.*阻断/s)
+    if (step === 'review') {
+      assert.equal(await by('checkpoint-status').inputValue(),'pending')
+      assert.match(await overage.innerText(),/预算超额审批.*G1_LIGHT_CONFIRM.*待确认/s)
+    }
+  }
+  for (const type of ['feishu','dingtalk','dingtalk_webhook','wecom','wecom_webhook','wechat_kf','wechat_service_account']) {
+    assert.ok(await by('cn_im').getByTestId('readiness-' + type).isVisible())
+    assert.equal(await by('connector-type').locator('option[value="' + type + '"]').count(),1)
+  }
+  assert.match(await read('cn_im'),/国内 IM 四大通道.*L[12]_(PUBLIC|INTERNAL).*mock_ready/s)
+  assert.match(await read('business_tools'),/业务与工具.*Paperclip.*MCP/s)
+  await run('bundle-export')
+  const bundle = JSON.parse(await read('bundle-preview'))
+  assert.equal(bundle.schema_version,'pcx-solution-bundle/v1')
+  assert.ok(bundle.workflows.length && bundle.connector_skeletons.every(c => c.mode === 'mock'))
+  assert.match(await read('bundle-counts'),/流程.*连接器/s)
+  assert.match(await read('bundle-logs'),/导出/)
+  await page.evaluate(() => window.scrollTo(0,0))
+  for (const item of [by('demo-guide'),by('readiness-wechat_service_account'),by('bundle-counts'),by('bundle-preview')]) {
+    assert.ok(await item.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+    }),await item.getAttribute('data-testid'))
+  }
+  await shot('17-r12-cn-im-suite-and-bundle-export.png')
+  await by('connector-wizard').locator('summary').click()
+  const routing = { feishu:['chat_id'],dingtalk:['group_id'],wecom:['touser','agent_id'],
+    wechat_kf:['external_userid','open_kfid'],wechat_service_account:['open_id'],dingtalk_webhook:[],wecom_webhook:[] }
+  for (const [type,fields] of Object.entries(routing)) {
+    await by('connector-type').selectOption(type)
+    await by('connector-mode').selectOption('live')
+    for (const key of Object.values(routing).flat()) {
+      const input = by('connector-' + key)
+      assert.equal(await input.isVisible(),fields.includes(key))
+      assert.equal(await input.inputValue(),'')
+      if (fields.includes(key)) await input.fill(key === 'agent_id' ? '7' : 'fixture-a')
+    }
+    if (type === 'wecom') {
+      await fill('connector-agent_id','0')
+      await by('connector-create').click()
+      assert.match(await read('status'),/正整数/)
+    }
+  }
+  await by('connector-type').selectOption('wechat_kf')
+  await fill('connector-external_userid','fixture-a')
+  await by('connector-mode').selectOption('mock')
+  assert.ok(await by('connector-external_userid').isHidden())
+  assert.equal(await by('connector-external_userid').inputValue(),'')
+  await fill('bundle-input',JSON.stringify(bundle))
+  await run('bundle-dry-run')
+  assert.match(await read('bundle-result'),/新增.*更新/s)
+  await run('bundle-apply')
+  assert.match(await read('bundle-result'),/已应用/)
+  assert.match(await read('bundle-logs'),/应用.*干跑.*导出/s)
+
+  // Review a fresh OA-linked request as a different employee on a phone.
+  await run('nav-checkpoints')
+  await by('checkpoint-tier').selectOption('G2_STRICT_SOD')
+  await fill('checkpoint-action','发送客户报价单')
+  await fill('checkpoint-reason','请核对 Q-017 的接收范围')
+  await fill('checkpoint-evidence','{"报价摘要":"采购单价 98000","cost_fen":897}')
+  await fill('checkpoint-impact','客户可保留副本')
+  await fill('checkpoint-rollback','停用分享链接')
+  await fill('checkpoint-oa-business','Q-017')
+  await fill('checkpoint-oa-version','3')
+  await run('checkpoint-create',201)
+  await role('U04')
+  assert.equal(await by('bundle-preview').textContent(),'')
+  assert.equal(await by('bundle-input').inputValue(),'')
+  await run('nav-collab')
+  await page.setViewportSize({ width:390,height:844 })
+  await run('attention')
+  await page.evaluate(() => window.scrollTo(0,0))
+  assert.equal(await by('nav-checkpoints').getAttribute('aria-current'),'true')
+  assert.equal(await by('checkpoint-status').inputValue(),'pending')
+  assert.match(await read('attention'),/需要你处理.*人工确认点/)
+  const mobile = points.filter({ hasText:'发送客户报价单' })
+  const approveButton = mobile.getByRole('button',{ name:'通过' })
+  const rejectButton = mobile.getByRole('button',{ name:'驳回' })
+  const evidence = mobile.getByText(/脱敏证据/)
+  assert.match(await evidence.innerText(),/已脱敏:L3/)
+  assert.doesNotMatch(await mobile.innerText(),/98000|897/)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  for (const item of [by('attention'),mobile.getByText('OA 已批准'),evidence,approveButton,rejectButton]) {
+    assert.ok(await item.isVisible())
+    assert.ok(await item.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight
+    }),await item.innerText())
+  }
+  for (const button of [approveButton,rejectButton]) await button.click({ trial:true })
+  await shot('18-r12-mobile-390px-checkpoints.png')
+  await run(approveButton)
+  assert.equal(await mobile.count(),0)
+  await page.setViewportSize({ width:1440,height:960 })
+
   assert.deepEqual(errors, [])
   for (const item of resources) {
     const index = negative.findIndex(([url,status]) => item[0] === url && item[1] === status)

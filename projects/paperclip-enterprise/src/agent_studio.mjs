@@ -2,10 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { hasRole } from './auth.mjs'
 import { digest, fail, field } from './common.mjs'
 import { idempotent } from './idempotency.mjs'
-import { insertCheckpoint } from './checkpoints.mjs'
-import { oaLink, oaRequirement, readCheckpoint, resolveCheckpointRule, tiers } from './checkpoint_rules.mjs'
+import { insertCheckpoint,isAgent } from './checkpoints.mjs'
+import { effectiveTier, oaLink, oaRequirement, readCheckpoint, resolveCheckpointRule, tiers } from './checkpoint_rules.mjs'
+import { assertCompliantConnectorType, cnIm, connectorReadiness, createCnImAdapter, liveRouteBinding } from './cn_im_adapters.mjs'
 import { auditBoundary, denied, loadClassifications, previewBoundary, recordBoundaryEvent, scopedPolicies } from './data_boundary.mjs'
 import { channels, mcpTool, object, policy, rejectSecrets, safeConfig } from './unified_connectors.mjs'
+
+export const canManageStudio = ctx => !isAgent(ctx) &&
+  hasRole(ctx,'platform_admin','tenant_admin','directory_admin','directory_approver')
 
 export const studioRoutes = [
   ['GET',/^\/v1\/internal\/agents$/,'listAgents'],
@@ -13,6 +17,7 @@ export const studioRoutes = [
   ['PATCH',/^\/v1\/internal\/agents\/([^/]+)$/,'updateAgent'],
   ['POST',/^\/v1\/internal\/agents\/([^/]+)\/(?:heartbeat|test)$/,'heartbeatAgent'],
   ['GET',/^\/v1\/internal\/connectors$/,'listConnectors'],
+  ['GET',/^\/v1\/internal\/connectors\/readiness$/,'connectorReadiness'],
   ['POST',/^\/v1\/internal\/connectors$/,'createConnector'],
   ['PATCH',/^\/v1\/internal\/connectors\/([^/]+)$/,'updateConnector'],
   ['POST',/^\/v1\/internal\/connectors\/([^/]+)\/test$/,'testConnector'],
@@ -85,11 +90,11 @@ export async function saveAgent(c, ctx, current) {
 export async function saveConnector(c, ctx, current) {
   const { tenant_id,body,person_id } = ctx
   const { display_name,mode,config_safe,redaction_policy } = { mode:'mock',config_safe:{},...current,...body }
-  const type = current?.connector_type ?? body.connector_type
+  const type = assertCompliantConnectorType(body.connector_type ?? current?.connector_type)
+  if (current && type !== current.connector_type) fail(400,'invalid_connector_type')
   if (!['live','mock'].includes(mode) || (type === 'mcp' && mode !== 'mock')) fail(400,'invalid_mode')
   const values = [tenant_id,current?.connector_id ?? randomUUID(),required(display_name),mode,
     safeConfig(config_safe,type),policy(redaction_policy),mode === 'mock' ? 'mock_ready' : 'disconnected']
-  if (!current && !channels.has(body.connector_type)) fail(400,'invalid_connector_type')
   const result = current ? await c.query(`UPDATE pcx.channel_connector SET display_name=$3,mode=$4,
     config_safe=$5,redaction_policy=$6,health_status=$7,last_checked_at=NULL,updated_at=now()
     WHERE tenant_id=$1 AND connector_id=$2 RETURNING *`,values) :
@@ -105,22 +110,33 @@ async function dispatchGate(c, ctx, connector, { input,policies,preview,tool }) 
   const { tenant_id,body } = ctx
   const { room_id = null,checkpoint_id } = body
   const { connector_id,connector_type,connector_key } = connector
-  const action_type = required(body.action_type ?? 'connector_dispatch:' + connector_type)
+  const defaultAction = 'connector_dispatch:' + connector_type
+  const action_type = required(body.action_type ?? defaultAction)
   const rule = await resolveCheckpointRule(c,tenant_id,action_type,[connector_key,connector_type])
-  const { risk_tier } = rule
-  if (risk_tier === 'G0_AUTO') return
+  // A custom action must still honor an explicit channel rule.
+  if (cnIm.has(connector_type) && action_type !== defaultAction) {
+    const base = await resolveCheckpointRule(c,tenant_id,defaultAction,[connector_key,connector_type])
+    if (base.matched) {
+      rule.risk_tier = effectiveTier(rule.risk_tier,base)
+      rule.require_oa_approval ||= base.require_oa_approval
+    }
+  }
   const link = oaLink(body)
+  const risk_tier = link.require_oa_approval || rule.require_oa_approval ? 'G2_STRICT_SOD' :
+    effectiveTier(body.risk_tier ?? rule.risk_tier,rule)
+  if (risk_tier === 'G0_AUTO') return
   const require_oa_approval = oaRequirement(link,rule,risk_tier)
   // Bind intercepted requests to the connector and reviewed content. A later
   // change to the payload or to its recipient projection requires a new review.
-  const dispatch_digest = digest([connector_id,connector.mode,connector.config_safe,tool,body.payload,preview.recipient_preview])
+  const dispatch_digest = digest([connector_id,connector.mode,connector.config_safe,tool,body.payload,
+    preview.recipient_preview,liveRouteBinding(connector)])
   if (field(checkpoint_id)) {
     const approved = await readCheckpoint(c,tenant_id,checkpoint_id)
     const binding = approved?.evidence_payload.dispatch_digest
     const sameLink = !link.oa_ref || Object.entries(link.oa_ref).every(([name,value]) =>
       value === undefined || approved?.oa_ref?.[name] === value)
     if (approved?.status === 'approved' && approved.action_type === action_type && approved.room_id === room_id &&
-        tiers.indexOf(approved.risk_tier) >= tiers.indexOf(risk_tier) && (!binding || binding === dispatch_digest) &&
+        tiers.indexOf(approved.risk_tier) >= tiers.indexOf(risk_tier) && binding === dispatch_digest &&
         sameLink && (approved.risk_tier !== 'G2_STRICT_SOD' || approved.oa_approval_status === 'approved' ||
           (!require_oa_approval && approved.oa_approval_status === 'not_required'))) return
   }
@@ -134,7 +150,7 @@ async function dispatchGate(c, ctx, connector, { input,policies,preview,tool }) 
     checkpoint,risk_tier,require_oa_approval,dispatched:false,dispatch_calls:0,trace_id:ctx.trace_id } }
 }
 
-async function mutate(c, ctx, current) {
+async function mutate(c, ctx, current, cnOptions) {
   const { tenant_id,resource,route } = ctx
   if (route === 'heartbeatAgent') {
     const { rows:[row] } = await c.query(`UPDATE pcx.enterprise_agent SET last_heartbeat_at=now(),updated_at=now()
@@ -146,7 +162,8 @@ async function mutate(c, ctx, current) {
   if (route.endsWith('Agent')) return saveAgent(c,ctx,current)
   if (route === 'createConnector' || route === 'updateConnector') return saveConnector(c,ctx,current)
   const { connector_id,connector_type,mode } = current
-  const adapter = channels.get(connector_type)
+  const im = cnIm.get(connector_type)
+  const adapter = im && cnOptions ? createCnImAdapter(connector_type,cnOptions) : channels.get(connector_type)
   const identity = { connector_id,connector_type,mode }
   if (route === 'testConnector') {
     const health = await adapter.testHealth(current)
@@ -183,9 +200,10 @@ async function mutate(c, ctx, current) {
     scopes.push(...refs.map(ref => ['mcp',ref]),['mcp',tool])
   }
   const policies = await scopedPolicies(c,tenant_id,scopes)
-  // Unconfigured channels keep mandatory redaction. Blocking policies also enforce the MCP ceiling.
+  // The IM ceiling always masks data. A blocking scoped policy can refuse
+  // delivery altogether, even with an approved checkpoint.
   policies.push({ redaction_fields:policy(current.redaction_policy).strip_fields,
-    max_outbound_level:tool ? current.config_safe.max_data_level : 'L4_SECRET_ISOLATED',
+    max_outbound_level:tool ? current.config_safe.max_data_level : im?.default_max_data_level ?? 'L4_SECRET_ISOLATED',
     block_on_violation:!!tool && policies.some(p => p.block_on_violation) })
   const input = { payload:content,classifications,explicit_level }
   const preview = previewBoundary(input,policies)
@@ -198,14 +216,20 @@ async function mutate(c, ctx, current) {
   await recordBoundaryEvent(c,ctx,{ ...event,action_taken:held ? 'blocked' : undefined })
   if (held) return held
   const receipt = await adapter.dispatch(current,preview.redacted_payload,ctx.key,tool)
-  return { ...identity,simulated:mode === 'mock',dispatched:receipt.accepted,dispatch_calls:1,redacted_fields:preview.redacted_fields,
+  return { ...identity,simulated:mode === 'mock',dispatched:receipt.accepted,
+    dispatch_calls:['missing_env_credentials','read_only','invalid_recipient'].includes(receipt.reason) ? 0 : 1,
+    redacted_fields:preview.redacted_fields,
     detected_level:preview.detected_level,exceeds_limit:preview.exceeds_limit,decision:preview.decision,
     payload_sent:receipt.accepted ? preview.redacted_payload : null,receipt }
 }
 
-export async function studioRequest(c, ctx) {
+export async function studioRequest(c, ctx, cnOptions) {
   const { route,tenant_id,resource,body } = ctx
-  const can_manage = hasRole(ctx,'tenant_admin','directory_admin','directory_approver')
+  const can_manage = canManageStudio(ctx)
+  if (route === 'connectorReadiness') {
+    const { rows } = await c.query('SELECT connector_type,mode FROM pcx.channel_connector WHERE tenant_id=$1',[tenant_id])
+    return { status:200,body:connectorReadiness(rows,cnOptions,tenant_id) }
+  }
   if (route === 'listAgents') {
     const { rows } = await c.query('SELECT * FROM pcx.enterprise_agent WHERE tenant_id=$1 ORDER BY created_at,agent_id',[tenant_id])
     return { status:200,body:{ ...roster(rows),can_manage } }
@@ -217,11 +241,11 @@ export async function studioRequest(c, ctx) {
   const create = route.startsWith('create')
   let current
   if (!create) {
-    const isAgent = route.endsWith('Agent')
-    const sql = isAgent ? 'SELECT * FROM pcx.enterprise_agent WHERE tenant_id=$1 AND agent_id=$2' :
+    const agentRoute = route.endsWith('Agent')
+    const sql = agentRoute ? 'SELECT * FROM pcx.enterprise_agent WHERE tenant_id=$1 AND agent_id=$2' :
       'SELECT * FROM pcx.channel_connector WHERE tenant_id=$1 AND connector_id=$2'
     current = (await c.query(sql,[tenant_id,resource])).rows[0]
-    if (!current) fail(404,isAgent ? 'agent_not_found' : 'connector_not_found')
+    if (!current) fail(404,agentRoute ? 'agent_not_found' : 'connector_not_found')
   }
   if (!can_manage) fail(403,'management_required')
   if (route === 'dispatchConnector') {
@@ -231,7 +255,7 @@ export async function studioRequest(c, ctx) {
   } else rejectSecrets(body)
   if (ctx.key) rejectSecrets(ctx.key)
   const run = async () => {
-    const result = await mutate(c,ctx,current)
+    const result = await mutate(c,ctx,current,cnOptions)
     if (result.status === 403 || result.status === 409) return result
     const outcome = result.status ?? result.health_status ?? (result.receipt.accepted ? 'accepted' : 'disconnected')
     await c.query(`INSERT INTO pcx.audit_log(tenant_id,event_id,actor_ref,operation,object_ref,outcome,evidence_ref)

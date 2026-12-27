@@ -150,7 +150,6 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
 #agent-tree ul { padding-left:18px; border-left:1px solid #bdd8d4; list-style:none }
 #agent-tree li { margin:10px 0 }
 #agent-tree .badge { margin-left:8px }
-#connector-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:14px; margin-top:18px }
 .studio-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere; box-shadow:0 3px 9px #14364706 }
 #agent-list .studio-card { margin-bottom:12px }
 .studio-card strong { font-size:17px; margin-right:12px; letter-spacing:0 }
@@ -200,7 +199,8 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
 .checkpoint button:first-of-type { background:var(--teal); color:white; border-color:var(--teal) }
 .checkpoint button:last-of-type { color:#9b3423 }
 #boundary-checkpoints { display:grid; gap:10px }
-#checkpoints > .row label { min-width:120px }
+#checkpoint-filters label { min-width:120px }
+#checkpoint-filters summary,#nav-menu { display:none }
 #boundary-rule-panel { margin-top:18px }
 .rule-default { margin:0 0 12px; padding:10px 14px; border-left:3px solid #cc8317; background:#fff6e5; color:#78420a; font-size:14px; font-weight:600; overflow-wrap:anywhere }
 .registry { margin-top:12px; max-height:340px; overflow:auto; border-radius:9px; border:1px solid var(--line) }
@@ -304,4 +304,114 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
   #workflow-pipeline li + li::before { content:"↓"; left:50%; top:-25px }
   #workflow-history time { float:none; display:block; margin-top:6px }
   .workflow-log dl { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+
+/* A short path through the same controls customers use after onboarding. */
+#demo-guide { border:1px solid #b8dbd5; border-radius:12px; background:#f0f9f7; padding:12px 15px; margin-bottom:12px }
+#demo-guide summary { cursor:pointer; color:#075e55; font-size:15px; font-weight:650 }
+#demo-guide small { color:#496273 }
+article:has(#connectors:not([hidden])) #demo-guide small { display:none }
+#demo-guide > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:9px }
+#demo-guide button { text-align:left; font-size:13px; font-weight:600; border-color:#cce2df; color:#185651 }
+#demo-guide button:hover { border-color:var(--teal) }
+@media (min-width: 1131px) {
+  .studio #demo-guide > div { grid-template-columns:1fr 1.5fr 1.9fr 1.6fr }
+}
+.demo-highlight { outline:3px solid #31ab98; outline-offset:4px; border-radius:10px; scroll-margin-top:88px }
+
+.connector-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; align-items:start; margin-top:16px }
+@media (min-width: 769px) {
+  #connectors { position:relative }
+  #connectors:has(#connector-wizard:not([open])) > .row { margin-right:155px }
+  #connector-wizard:not([open]) { position:absolute; top:0; right:0; padding:6px 12px }
+}
+@media (min-width: 1230px) {
+  .connector-layout:has(#bundle-panel:not([hidden])) { grid-template-columns:minmax(0,1.7fr) minmax(355px,1fr) }
+}
+.connector-layout h2 { margin:0 0 10px; padding:0; border:0 }
+#connector-grid section + section { margin-top:22px }
+.readiness-matrix { border:1px solid var(--line); border-radius:10px }
+.readiness-matrix > div { display:grid; grid-template-columns:1.15fr 1fr 105px 1fr 54px; align-items:center; padding:6px 10px; gap:6px; color:#496273; font-size:13px; overflow-wrap:anywhere }
+.readiness-matrix > div + div { border-top:1px solid var(--line) }
+.readiness-matrix strong { color:#173347; font-size:14px; letter-spacing:0 }
+.readiness-matrix .badge { margin:0; justify-self:start; max-width:100% }
+.readiness-matrix button { min-height:30px; padding:4px; font-size:13px; color:var(--teal) }
+.connector-instances:not(:empty) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:10px; margin-top:12px }
+.connector-instances .studio-card { padding:12px }
+.connector-instances .row { margin-top:9px }
+#bundle-panel { overflow-wrap:anywhere }
+#bundle-panel .row { gap:8px; margin:10px 0 }
+#bundle-panel button { font-size:13px }
+#bundle-panel a { font-size:13px; color:var(--teal); padding:8px }
+#bundle-preview:not(:empty) { background:white; border:1px solid var(--line); padding:10px; max-height:110px; margin:8px 0 }
+#bundle-input { margin-top:4px; font:13px/1.5 ui-monospace,monospace }
+#bundle-counts { display:flex; flex-wrap:wrap; gap:5px }
+#bundle-counts .badge { margin:0 }
+#bundle-result:not(:empty) { padding:10px; background:#e5f4ef; color:#185651; border-radius:8px; font-size:13px }
+#bundle-result strong { font-size:14px }
+#bundle-panel h2:last-of-type { border-top:1px solid var(--line); margin:14px 0 4px; padding-top:12px; font-size:14px }
+#bundle-logs { list-style:none; padding:0; margin:0; font-size:13px; color:#506978 }
+#bundle-logs li { padding:5px 0 }
+#bundle-logs small { display:block; font-size:12px; margin-top:3px }
+
+@media (max-width: 768px) {
+  #banner { position:static; padding:6px 10px; text-align:left; line-height:1.45 }
+  header { padding:8px 12px; gap:6px }
+  #session { gap:6px; min-width:0 }
+  #session label { display:block; min-width:0 }
+  #attention { white-space:normal; overflow-wrap:anywhere; padding:8px 12px; line-height:1.5; min-height:44px }
+  main { margin:8px auto; padding:0 10px }
+  article,.studio article,aside { padding:12px; overflow-wrap:anywhere }
+  nav { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; margin-bottom:8px }
+  nav > button { margin:0; padding:6px 2px; text-align:center; font-size:13px; min-height:44px }
+  #nav-menu { display:block; color:var(--teal); background:white; border:1px solid var(--line) }
+  #nav-menu[aria-expanded=false] ~ button:not([aria-current=true],#nav-checkpoints),
+  #nav-menu[aria-expanded=false] ~ #room-navigation { display:none }
+  nav:has(#nav-checkpoints[aria-current=true]) #nav-menu[aria-expanded=false] ~ #nav-collab { display:block }
+  #room-navigation { grid-column:1/-1; min-width:0 }
+  #room-search { width:100% }
+  #status { font-size:13px; padding:6px 9px; margin:0 0 10px }
+  .row > *, .fields > *,fieldset,select,input,textarea { min-width:0; max-width:100% }
+  .row > .grow { flex-basis:130px }
+  #demo-guide { padding:9px 12px; margin-bottom:8px }
+  #demo-guide button { min-height:44px }
+  .connector-layout { gap:16px }
+  .readiness-matrix > div { grid-template-columns:minmax(0,1fr) minmax(0,1fr) 56px; padding:8px 10px }
+  .readiness-matrix button { grid-area:1/3/3/4; min-height:44px }
+  .readiness-matrix .badge { padding-inline:6px }
+  #checkpoint-filters summary,#checkpoint-compose summary { display:block; cursor:pointer; color:var(--teal); font-size:14px; font-weight:600; text-align:center; line-height:42px }
+  #checkpoint-compose,#checkpoint-filters { padding:0 10px; border:1px solid var(--line); border-radius:8px; background:#f6f9fa; margin-bottom:10px }
+  #checkpoint-compose[open] { padding-bottom:12px }
+  #checkpoint-filters summary::after,#checkpoint-compose summary::after { content:' ＋' }
+  #checkpoints details[open] summary::after { content:' －' }
+  #checkpoints { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:8px }
+  #checkpoints > * { min-width:0; grid-column:1/-1 }
+  #checkpoints > details:not([open]) { grid-column:auto }
+  #checkpoints > .row { margin:0 0 10px }
+  #checkpoints h1 { font-size:21px }
+  #checkpoint-list { grid-template-columns:minmax(0,1fr); gap:12px }
+  .checkpoint { padding:13px; font-size:14px }
+  .checkpoint .row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .checkpoint input.grow { grid-column:1/-1; min-width:0; min-height:40px; font-size:14px }
+  .checkpoint button { min-height:44px; font-size:15px; font-weight:600 }
+  .checkpoint button:last-of-type { border-color:#e3b7af }
+}
+@media (max-width: 480px) {
+  header strong { font-size:17px }
+  #actor { display:none }
+  #session { width:100%; display:grid; grid-template-columns:minmax(0,0.9fr) minmax(0,1.1fr) }
+  #session label { font-size:12px }
+  #session select { font-size:13px; min-height:38px; padding:6px 4px }
+  #attention { font-size:13px }
+  #demo-guide > div { grid-template-columns:minmax(0,1fr); gap:5px }
+  #demo-guide summary { font-size:14px }
+  #demo-guide:not([open]) { padding-block:6px }
+  .studio-editor { padding:12px }
+  .registry-actions { flex-wrap:wrap }
+  #checkpoint-filters label { flex:1 1 120px }
+  .checkpoint strong { display:block; margin-right:0 }
+  .checkpoint .badge { margin-right:4px; padding:3px 6px }
+  .checkpoint > div:not(.row) { padding:8px 10px }
+  #compose { flex-basis:100% }
+  #right-tabs { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
