@@ -41,7 +41,8 @@ async function session(pool,secret,{ tenant_id,kind,actor }) {
     if (!row.enabled) fail(403,'demo_setup_required')
   })
   const claims = kind === 'worker' ? { worker_id: actor } :
-    { person_id: actor, roles: actor === 'U04' ? ['employee','directory_approver'] : ['employee'] }
+    { person_id: actor, roles: actor === 'U01' ? ['employee','directory_admin'] :
+      actor === 'U04' ? ['employee','directory_approver'] : ['employee'] }
   return ok({ bearer: issueTestToken({ tenant_id,kind,demo:true,...claims },secret) })
 }
 

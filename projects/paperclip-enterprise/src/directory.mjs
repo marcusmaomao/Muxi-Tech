@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { hasRole } from './auth.mjs'
 import { digest, fail } from './common.mjs'
 import { preflight, snapshot } from './preflight.mjs'
 
@@ -68,8 +69,15 @@ async function batch(client, id, lock = false) {
   return row
 }
 
+export function requireDirectoryRole(ctx, route) {
+  if (hasRole(ctx,'directory_admin','tenant_admin')) return
+  if (route === 'publishDirectory' && hasRole(ctx,'admin','directory_approver','approver')) return
+  fail(403,'forbidden')
+}
+
 export async function getDiff(client, ctx) {
   const { batch_id, source_version, summary, issues, etag } = await batch(client, ctx.resource)
+  requireDirectoryRole(ctx,ctx.route)
   const blocking_errors = [...new Set(issues.map(i => JSON.stringify(i)))].slice(0, 100)
   return read({ batch_id, source_version, ...summary, blocking_errors }, etag)
 }
@@ -81,8 +89,7 @@ async function publish(client, ctx) {
   if (b.status === 'published') fail(409, 'already_published')
   if (!b.publishable) fail(422, 'blocked_batch')
   if (body.diff_digest !== b.summary.diff_digest) fail(412, 'stale_digest')
-  if (b.requires_independent_approval && (person_id === b.initiator_person_id ||
-      !ctx.roles.some(role => ['admin','directory_admin','directory_approver','approver'].includes(role))))
+  if (b.requires_independent_approval && person_id === b.initiator_person_id)
     fail(403, 'independent_approval_required')
   if (b.diff.day !== today() || b.diff.baseline !== digest(await snapshot(client))) fail(409, 'directory_changed')
   const { rows: [previous] } = await client.query(`SELECT source_version FROM pcx.directory_import_batch

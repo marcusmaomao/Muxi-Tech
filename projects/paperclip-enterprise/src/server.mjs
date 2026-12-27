@@ -4,15 +4,15 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { runtimePool, verifyRuntime, withTenantTx } from './db/pool.mjs'
-import { authenticate } from './auth.mjs'
+import { authenticate, hasRole } from './auth.mjs'
 import { canonical, fail, field, validDay } from './common.mjs'
 import { idempotent } from './idempotency.mjs'
-import { getOperation, getDiff, write } from './directory.mjs'
+import { getOperation, getDiff, requireDirectoryRole, write } from './directory.mjs'
 import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
 import { dispatchOrder, handoff, getTask } from './tasks.mjs'
 import { quote, enqueueEvent, rejectSignature, runApprovalWorker } from './quotes.mjs'
-import { registerQuote, reconcile, readReceipt, notify, auditTrace, addCost, listCosts } from './actions.mjs'
+import { registerQuote, reconcile, readReceipt, notify, auditTrace, checkTraceAccess, addCost, listCosts } from './actions.mjs'
 
 const actionRoutes = ['registerQuote','reconcile','readReceipt']
 const quoteRoutes = ['previewCase','freeze','submitApproval','cancelApproval','enqueueEvent']
@@ -109,6 +109,10 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   const { op, pattern } = route
   const auth = authenticate(req.headers.authorization, secret)
   if (!op.security.some(s => Object.hasOwn(s, auth.kind))) fail(403, 'forbidden')
+  if (['previewDirectory','publishDirectory'].includes(op.operationId)) requireDirectoryRole(auth,op.operationId)
+  if (auth.kind === 'employee' && ['listCosts','addCost'].includes(op.operationId) &&
+      !hasRole(auth,'finance','tenant_admin') && !(op.operationId === 'listCosts' && hasRole(auth,'auditor')))
+    fail(403,'forbidden')
   const isQuote = quoteRoutes.includes(op.operationId)
   let [,id,number] = pattern.exec(path)
   if (number) {
@@ -133,8 +137,14 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     if (!active.rowCount) fail(403, 'inactive_employee')
   }
   if (ctx.route === 'auditTrace') {
-    if (auth.kind === 'employee') await withTenantTx(pool,{ tenantId,roleKind },checkEmployee)
-    return withTenantTx(pool,{ tenantId,roleKind: 'audit' },client => auditTrace(client,ctx))
+    const { result,link } = await withTenantTx(pool,{ tenantId,roleKind: 'audit' },client => auditTrace(client,ctx))
+    // The audit role cannot read room membership. Release it before checking the caller's live access.
+    if (auth.kind === 'employee') await withTenantTx(pool,{ tenantId,roleKind },async client => {
+      await checkEmployee(client)
+      if (link) await checkTraceAccess(client,ctx,link)
+    })
+    if (!result) fail(404,'trace_not_found')
+    return result
   }
   const result = await withTenantTx(pool, { tenantId, roleKind }, async client => {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.

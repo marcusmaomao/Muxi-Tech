@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { hasRole } from './auth.mjs'
 import { digest, fail, field } from './common.mjs'
 import { withLockedTenant } from './db/pool.mjs'
 import { recordOperation } from './directory.mjs'
@@ -35,8 +36,25 @@ async function load(client, ctx) {
   return q
 }
 
+async function activeRoomReader(client, room, person) {
+  if (await authorized(client,room,person)) return true
+  // Owners can manage a room without occupying a seat.
+  const owner = await client.query(`SELECT 1 FROM pcx.room r
+    LEFT JOIN pcx.room_plan p ON p.tenant_id=r.tenant_id AND p.plan_id=r.room_id
+    WHERE r.room_id=$1 AND r.owner_id=$2 AND r.closed_at IS NULL AND r.suspended_at IS NULL
+      AND (r.business_no IS NULL OR r.business_no=$3)
+      AND (p.plan_id IS NULL OR (p.state='ready' AND EXISTS (
+        SELECT 1 FROM pcx.project_member m WHERE m.tenant_id=p.tenant_id
+          AND m.project_ref=p.project_ref AND m.person_id=r.owner_id AND m.active)))`,
+  [room.room_id,person,room.business_no])
+  return owner.rowCount > 0
+}
+
 export async function readReceipt(client, ctx) {
   const q = await load(client,ctx)
+  if (ctx.kind === 'employee' && !hasRole(ctx,'auditor','tenant_admin') &&
+      ![q.applicant,q.sales_id,q.finance_id].includes(ctx.person_id) &&
+      !await activeRoomReader(client,q,ctx.person_id)) fail(403,'forbidden')
   const { business_no, version_no, action, registration_id, verified_at } = q
   return { status: 200, headers: { ETag: q.etag }, body: { business_no,version_no,action,
     state: q.receipt_state ?? states[q.state] ?? q.state, snapshot_digest: q.packet_hash,
@@ -172,24 +190,56 @@ export async function notify(client, ctx, ledger) {
 
 export async function auditTrace(client, ctx) {
   // Only export generated identifiers and outcome codes. Evidence can contain arbitrary user input.
-  const { rows: events } = await client.query(`WITH log AS (
-      SELECT event_id,occurred_at,operation,outcome,
+  const { rows } = await client.query(`WITH log AS (
+      SELECT event_id,occurred_at,operation,outcome,actor_ref,object_ref,
         CASE WHEN evidence_ref IS JSON OBJECT THEN evidence_ref::json END AS evidence FROM pcx.audit_log
     ), linked AS (
       SELECT COALESCE(evidence->>'receipt_trace',evidence->>'trace_id') AS root FROM log
       WHERE evidence->>'trace_id'=$1
     )
-    SELECT event_id,occurred_at,operation,outcome,evidence->>'trace_id' AS trace_id,
+    SELECT event_id,occurred_at,operation,outcome,actor_ref=$2 AS own,object_ref,evidence->>'trace_id' AS trace_id,
       COALESCE(evidence->>'receipt_trace',evidence->>'trace_id') AS receipt_trace FROM log
     WHERE COALESCE(evidence->>'receipt_trace',evidence->>'trace_id') IN (SELECT root FROM linked)
-    ORDER BY occurred_at,event_id`,[ctx.resource])
-  if (!events.length) fail(404,'trace_not_found')
+    ORDER BY occurred_at,event_id`,[ctx.resource,ctx.actor])
+  if (!rows.length) return {}
+  const link = rows.find(row => row.trace_id === ctx.resource)
+  const events = rows.map(({ own,object_ref,...event }) => event)
+  // Only signed, buffered OA events can identify an approval instance.
+  if (link.operation === 'enqueueEvent' && link.outcome === 'enqueued') {
+    const { rows: [event] } = await client.query('SELECT instance_ref FROM pcx.oa_event_buffer WHERE event_id=$1',
+      [link.object_ref])
+    link.instance_ref = event?.instance_ref
+  }
   const { rows: operations } = await client.query(`SELECT operation_id,trace_id,status FROM pcx.operation
     WHERE trace_id=ANY($1::text[]) ORDER BY created_at`,[events.map(e => e.trace_id)])
   const { rows: receipts } = await client.query(`SELECT trace_id,version_no,action,state,write_locked,
     verified_at,reconcile_attempts,notification_count,revision FROM pcx.action_receipt_meta WHERE trace_id=$1`,
   [events[0].receipt_trace])
-  return { status: 200, body: { trace_id: ctx.resource, events,operations,receipts,redacted: true } }
+  const result = { status: 200, body: { trace_id: ctx.resource, events,operations,receipts,redacted: true } }
+  return { result,link }
+}
+
+export async function checkTraceAccess(client, ctx, link) {
+  if (link.own || hasRole(ctx,'auditor','tenant_admin')) return
+  // Resolve child traces through the registration root. Only interpret object references
+  // for the operations that generated them, never as arbitrary user-supplied room IDs.
+  const { rows: [room] } = await client.query(`SELECT d.room_id,d.business_no
+    FROM pcx.action_receipt_meta m JOIN pcx.quote_draft d USING (tenant_id,business_no,version_no,action)
+    WHERE m.trace_id=$1
+    UNION ALL
+    SELECT room_id,business_no FROM pcx.case_version
+    WHERE $2 IN ('freeze','submitApproval','cancelApproval') AND object_ref=$3
+    UNION ALL
+    SELECT room_id,business_no FROM pcx.approval_state JOIN pcx.case_version
+      USING (tenant_id,business_no,version_no,action) WHERE oa_instance_ref=$4
+    UNION ALL
+    SELECT room_id,business_no FROM pcx.room
+    WHERE $2 IN ('proposeRoom','confirmPlan','decideSeat') AND room_id=$3
+    UNION ALL
+    SELECT room_id,business_no FROM pcx.task JOIN pcx.room USING (tenant_id,room_id)
+    WHERE $2 IN ('dispatch','handoff') AND task_ref=$3`,
+  [link.receipt_trace,link.operation,link.object_ref,link.instance_ref])
+  if (!room || !await activeRoomReader(client,room,ctx.person_id)) fail(403,'forbidden')
 }
 
 const categories = ['reported','estimated','unpriced','subscription','actual_paid']
