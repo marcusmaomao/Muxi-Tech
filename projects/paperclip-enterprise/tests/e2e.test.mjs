@@ -401,6 +401,30 @@ test('PCX-S6 · enterprise workbench', async t => {
   assert.equal((await query('vote','Q-017',3,"verdict='approve'")).length,2)
   assert.equal((await query('effect','Q-017',3,"state='registered'")).length,1)
 
+  await run('nav-agents')
+  for (const [key,name,title] of [['lead','销售主管','销售负责人'],['sub','方案助手','售前顾问']]) {
+    await fill('agent-key',key)
+    await fill('agent-name',name)
+    await fill('agent-role',title)
+    await fill('agent-budget','12000')
+    if (key === 'sub') await by('agent-parent').selectOption({ label:'销售主管' })
+    await run('agent-create',201)
+  }
+  assert.match(await by('agent-tree').locator('ul ul').innerText(),/方案助手/)
+  assert.match(await run('agent-heartbeat-sub'),/心跳正常/)
+  await run('agent-paused-sub')
+  assert.match(await read('agent-list'),/已暂停/)
+  await run('agent-active-sub')
+  assert.doesNotMatch(await read('agent-list'),/已暂停/)
+  await run('nav-connectors')
+  await fill('connector-key','sales')
+  await by('connector-type').selectOption('dingtalk')
+  await fill('connector-name','销售协作群')
+  await run('connector-create',201)
+  assert.match(await run('connector-send-sales'),/已脱敏 4/)
+  assert.match(await run('connector-test-sales'),/钉钉 · 模拟就绪/)
+  await shot('12-r7-paperclip-agents-and-connectors.png')
+
   assert.deepEqual(errors, [])
   for (const item of resources) {
     const index = negative.findIndex(([url,status]) => item[0] === url && item[1] === status)

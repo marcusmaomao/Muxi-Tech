@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab','008_r3_feishu_bridge','009_r5_open_id_and_whiteboard','010_r6_prd_targets','011_r7_agents_and_connectors'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -351,5 +351,33 @@ test('R6 replay, forced tenant boundaries and read-only jobs', async () => {
         await assert.rejects(db.tx('t_alpha',c => c.query(sql),role),{ code:'42501' })
     }
     await assert.rejects(db.tx('t_alpha',c => c.query(read)),{ code:'42501' })
+  }
+})
+
+test('R7 forced RLS, tenant-scoped agent hierarchy and read-only job and audit roles', async () => {
+  await db.admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='011_r7_agents_and_connectors'")
+  await migrate(db.admin)
+  const tables = ['enterprise_agent','channel_connector']
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[tables])).rowCount,2)
+  const add = (tenant,id,parent) => db.tx(tenant,c => c.query(`INSERT INTO pcx.enterprise_agent
+    (tenant_id,agent_id,agent_key,display_name,role_title,adapter_type,reports_to_agent_id,created_by)
+    VALUES ($1,$2,$2,'demo','lead','mock_cli',$3,'demo')`,[tenant,id,parent]),'app')
+  await add('t_alpha','lead',null)
+  await add('t_alpha','sub','lead')
+  await assert.rejects(add('t_beta','other','lead'),{ code:'23503' })
+  await assert.rejects(add('t_alpha','self','self'),{ code:'23514' })
+  await db.tx('t_alpha',c => c.query(`INSERT INTO pcx.channel_connector
+    (tenant_id,connector_id,connector_key,connector_type,display_name,created_by)
+    VALUES ('t_alpha','group','sales','dingtalk','demo','demo')`),'app')
+  for (const table of tables) {
+    const read = 'SELECT * FROM pcx.' + table
+    for (const role of ['app','job','audit'])
+      assert.equal((await db.tx('t_beta',c => c.query(read),role)).rowCount,0)
+    for (const role of ['job','audit']) {
+      assert.ok((await db.tx('t_alpha',c => c.query(read),role)).rowCount)
+      for (const sql of ['UPDATE pcx.' + table + ' SET updated_at=now()','INSERT INTO pcx.' + table + ' DEFAULT VALUES'])
+        await assert.rejects(db.tx('t_alpha',c => c.query(sql),role),{ code:'42501' })
+    }
   }
 })

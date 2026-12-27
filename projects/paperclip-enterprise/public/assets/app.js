@@ -12,7 +12,7 @@ for (const node of document.querySelectorAll('[id]')) node.dataset.testid = node
 const form = document.querySelector('form')
 form.onsubmit = e => e.preventDefault()
 for (const button of form.querySelectorAll('button')) button.type = 'button'
-const panels = ['collab','directory','room','tasks','quote','register','audit']
+const panels = ['collab','agents','connectors','directory','room','tasks','quote','register','audit']
 const rightPanels = { execution:'execution-panel',permissions:'room-info',whiteboard:'whiteboard-panel',feishu:'feishu-panel',receipts:'receipts-panel' }
 function rightTab(name) {
   for (const [key,panel] of Object.entries(rightPanels)) {
@@ -22,6 +22,7 @@ function rightTab(name) {
 }
 for (const key of Object.keys(rightPanels)) $('right-tab-' + key).onclick = () => rightTab(key)
 function tab(name) {
+  document.querySelector('main').classList.toggle('studio',['agents','connectors'].includes(name))
   rightTab(name === 'collab' ? 'permissions' : 'receipts')
   for (const item of panels) {
     $(['audit','register'].includes(item) ? item + '-panel' : item).hidden = item !== name
@@ -133,6 +134,9 @@ function reset() {
 function switchSession() {
   return perform('切换身份',async () => {
     if (tenant !== value('tenant')) reset()
+    for (const name of ['agent-summary','agent-tree','agent-list','agent-parent','connector-summary','connector-grid','dispatch-preview'])
+      $(name).replaceChildren()
+    $('agent-editor').disabled = $('connector-editor').disabled = true
     tenant = value('tenant')
     $('compose').value = $('room-search').value = ''
     clearEditors()
@@ -142,6 +146,7 @@ function switchSession() {
     bearer = await session(employee() ? 'employee' : 'worker',actor)
     show('actor',employee() ? actor + ' · 禁止登记' : 'worker-1 · 受控登记与对账')
     await refreshRooms()
+    for (const view of ['agents','connectors']) if (!$(view).hidden) await loadStudio(view)
     return tenant + ' / ' + actor
   })
 }
@@ -398,7 +403,7 @@ async function refreshRooms(preferred = selectedRoom?.room_id) {
   show('attention','')
   $('attention').onclick = null
   $('board-editor').disabled = $('mapping-editor').disabled = $('pull-feishu-messages').disabled = true
-  for (const name of ['room-list','needs-you','timeline','humans','agents','mentions','bridge-status','guests',
+  for (const name of ['room-list','needs-you','timeline','humans','room-agents','mentions','bridge-status','guests',
     'delivery','question-target','board-items','mapping-list','quote-watch'])
     $(name).replaceChildren()
   for (const name of ['bridge-retry','drift','bridge-check','bridge-fix','guest-post','outbound','fail-chat'])
@@ -430,7 +435,7 @@ async function refreshRooms(preferred = selectedRoom?.room_id) {
   const humans = [owner_id]
   for (const m of members) {
     if (!m.agent) humans.push(m.owner)
-    $(m.agent ? 'agents' : 'humans').append(element('div',m.agent ? m.agent + ' · 技术读取 / 责任人 ' + m.owner : m.owner + ' · 真人成员'))
+    $(m.agent ? 'room-agents' : 'humans').append(element('div',m.agent ? m.agent + ' · 技术读取 / 责任人 ' + m.owner : m.owner + ' · 真人成员'))
   }
   for (const person of humans) $('question-target').append(element('option',person))
   for (const ref of new Set([...humans,...members.map(m => m.agent).filter(Boolean)])) {
@@ -892,6 +897,163 @@ bind('file-create',() => changeExecution(executionPath('file-grants'),{ file_nam
   path_scope:value('file-path'),access_level:value('file-access'),granted_to_principal:value('file-principal') }))
 bind('tool-create',() => changeExecution(executionPath('tool-grants'),{ tool_name:value('tool-name'),
   action_scope:value('tool-scope'),target_principal:value('tool-principal') }))
+
+
+const channelNames = { dingtalk:'钉钉',feishu:'飞书',wecom:'企业微信',paperclip:'Paperclip',oa:'OA',ledger:'台账',cli_bridge:'CLI 桥接' }
+const agentStates = { active:'运行中',paused:'已暂停',terminated:'已停用' }
+const healthLabels = { mock_ready:'模拟就绪',connected:'已连接',disconnected:'未连接',degraded:'降级' }
+const studioPath = view => '/v1/internal/' + view
+const budgetLabel = fen => money(fen) + ' · ' + fen + ' 分'
+
+async function loadStudio(view, background = false) {
+  const { data } = await request(studioPath(view),undefined,{ background })
+  if (view === 'agents') renderAgents(data)
+  else renderConnectors(data)
+  return data.can_manage ? '' : '只读视角 · 请由目录管理员或复核人管理'
+}
+for (const view of ['agents','connectors']) {
+  bind('nav-' + view,() => {
+    tab(view)
+    show('dispatch-preview','')
+    return loadStudio(view)
+  })
+}
+
+async function studioChange(view, suffix, body, method) {
+  const { data } = await request(studioPath(view) + suffix,body,{ method })
+  await loadStudio(view,true)
+  return data
+}
+
+function renderAgents({ agents,org_tree,summary,can_manage }) {
+  $('agent-editor').disabled = !can_manage
+  show('agent-summary',summary.active + ' / ' + summary.total + ' 运行中　月预算 ' + budgetLabel(summary.total_monthly_budget_fen))
+  const names = new Map(agents.map(a => [a.agent_id,a.display_name]))
+  $('agent-parent').replaceChildren(new Option('无 · 顶层',''),...agents.map(a => new Option(a.display_name,a.agent_id)))
+  show('agent-list',agents.length ? '' : '尚未创建 Agent')
+  function branch(nodes) {
+    const list = element('ul','')
+    for (const node of nodes) {
+      const item = element('li',node.display_name + ' · ' + node.role_title)
+      item.append(badge(agentStates[node.status],node.status === 'active' ? 'ready' : 'warning'))
+      if (node.children.length) item.append(branch(node.children))
+      list.append(item)
+    }
+    return list
+  }
+  $('agent-tree').replaceChildren(branch(org_tree))
+  for (const a of agents) {
+    const card = element('div','')
+    card.className = 'studio-card'
+    card.append(element('strong',a.display_name),badge(a.adapter_type,'agent'),
+      badge(agentStates[a.status],a.status === 'active' ? 'ready' : 'warning'),
+      element('p',a.agent_key + ' · ' + a.role_title + '　汇报给 ' + (names.get(a.reports_to_agent_id) ?? '无（顶层）')),
+      element('div','月预算 ' + budgetLabel(a.monthly_budget_fen)))
+    if (a.last_heartbeat_at) card.append(element('small','上次模拟心跳 ' + new Date(a.last_heartbeat_at).toLocaleString()))
+    const controls = element('div','')
+    controls.className = 'row'
+    const path = '/' + a.agent_id
+    function transition(label,status) {
+      controls.append(control(label,'agent-' + status + '-' + a.agent_key,async () => {
+        await studioChange('agents',path,{ status },'PATCH')
+        return agentStates[status]
+      }))
+    }
+    if (a.status !== 'terminated') {
+      if (a.status === 'active') transition('暂停','paused')
+      else transition('恢复','active')
+      transition('停用','terminated')
+    }
+    controls.append(control('测试心跳','agent-heartbeat-' + a.agent_key,async () => {
+      const result = await studioChange('agents',path + '/heartbeat',{})
+      return result.healthy ? '模拟心跳正常' : '模拟心跳 · ' + agentStates[result.status]
+    }))
+    if (can_manage) card.append(controls)
+    $('agent-list').append(card)
+  }
+}
+
+bind('agent-create',async () => {
+  const agent = await studioChange('agents','',{
+    agent_key:value('agent-key'),display_name:value('agent-name'),role_title:value('agent-role'),
+    reports_to_agent_id:value('agent-parent') || null,adapter_type:value('agent-adapter'),
+    system_prompt:value('agent-prompt'),monthly_budget_fen:$('agent-budget').valueAsNumber,
+    permission_profile:{ read_scope:value('agent-read'),write_scope:value('agent-write'),
+      tool_grants:value('agent-tools').split(/[,，]/).map(s => s.trim()).filter(Boolean) }
+  })
+  for (const node of $('agent-editor').querySelectorAll('input,textarea')) node.value = node.defaultValue
+  return agent.display_name
+})
+
+function renderConnectors({ connectors,supported_types,can_manage }) {
+  $('connector-editor').disabled = !can_manage
+  show('connector-summary',connectors.length + ' 个已登记 · ' + supported_types.length + ' 种接入渠道')
+  const select = $('connector-type'), previous = select.value
+  select.replaceChildren(...supported_types.map(type => new Option(channelNames[type],type)))
+  if (previous) select.value = previous
+  $('connector-grid').replaceChildren()
+  for (const type of supported_types) {
+    const registered = connectors.filter(c => c.connector_type === type)
+    for (const c of registered.length ? registered : [null]) {
+      const card = element('div','')
+      card.className = 'studio-card'
+      const live = c?.mode === 'live'
+      card.append(element('strong',channelNames[type]),badge(live ? '实时' : '模拟',''),
+        badge(c ? healthLabels[c.health_status] : '待配置',!c ? 'neutral' : live ? 'warning' : 'ready'),
+        element('p',c ? c.display_name + ' · ' + c.connector_key : type),
+        badge('默认脱敏: cost_fen / internal_cost / margin_rate / oa_instance','policy'))
+      const actions = element('div','')
+      actions.className = 'row'
+      if (c) {
+        if (c.last_checked_at) card.append(element('small','最近测试 ' + new Date(c.last_checked_at).toLocaleString()))
+        const path = '/' + c.connector_id
+        actions.append(control('连通性测试','connector-test-' + c.connector_key,async () => {
+          const result = await studioChange('connectors',path + '/test',{})
+          return channelNames[type] + ' · ' + healthLabels[result.health_status]
+        }))
+        if (!live) actions.append(control('模拟安全分发','connector-send-' + c.connector_key,async () => {
+          const result = await studioChange('connectors',path + '/dispatch',{
+            payload:{ text:'协作进度更新',quote:{ cost_fen:100,internal_cost:50,margin_rate:1,oa_instance:'demo' } }
+          })
+          json('dispatch-preview',result)
+          return '模拟完成 · 已脱敏 ' + result.redacted_fields.length + ' 个字段'
+        }))
+      } else {
+        const setup = element('button','配置' + channelNames[type])
+        setup.type = 'button'
+        setup.onclick = () => {
+          $('connector-wizard').open = true
+          select.value = type
+          $('connector-key').focus()
+        }
+        actions.append(setup)
+      }
+      if (can_manage) card.append(actions)
+      $('connector-grid').append(card)
+    }
+  }
+}
+
+bind('connector-create',async () => {
+  const config_safe = { group_scope_policy:value('connector-scope') }
+  for (const [name,key] of [['app','app_id'],['corp','corp_id'],['endpoint','endpoint_url']]) {
+    const input = value('connector-' + name)
+    if (name === 'endpoint' && input) {
+      let url
+      try { url = new URL(input) } catch { /* Invalid addresses are handled below. */ }
+      if (!url || !['http:','https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        $('connector-endpoint').value = ''
+        throw Object.assign(new Error('请输入无凭据、无参数的端点地址'),{ code:'invalid_endpoint' })
+      }
+    }
+    if (input) config_safe[key] = input
+  }
+  const result = await studioChange('connectors','',{ connector_key:value('connector-key'),
+    connector_type:value('connector-type'),display_name:value('connector-name'),mode:value('connector-mode'),config_safe })
+  for (const input of $('connector-editor').querySelectorAll('input')) input.value = ''
+  $('connector-wizard').open = false
+  return result.display_name
+})
 
 switchSession()
 setTimeout(pollRoom,5000)

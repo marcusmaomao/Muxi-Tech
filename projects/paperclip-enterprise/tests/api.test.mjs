@@ -1519,3 +1519,93 @@ describe('S4 quote approvals', () => {
     }
   })
 })
+
+const memberR7 = employee('U02','t_alpha',['employee'])
+const managerR7 = employee('reviewer','t_alpha',['directory_approver'])
+const auditR7 = async ref => (await db.tx('t_alpha',c => c.query(
+  'SELECT operation,evidence_ref FROM pcx.audit_log WHERE object_ref=$1',[ref]),'audit')).rows
+
+test('R7 Agent Studio hierarchy, lifecycle, replay and management boundary', async () => {
+  const path = '/v1/internal/agents'
+  const lead = { agent_key:'lead',display_name:'Lead',role_title:'Manager',adapter_type:'codex',monthly_budget_fen:100 }
+  const create = { caller:managerR7,body:lead,key:'lead-once' }
+  await forbidden(path,{ ...create,caller:memberR7 })
+  for (const extra of [{ monthly_budget_fen:-1 },{ monthly_budget_fen:0.1 },{ monthly_budget_fen:2 ** 53 },
+    { display_name:' ' },{ adapter_type:'shell' },{ permission_profile:{ nested:[{ password:'not-a-real-val' }] } }])
+    await request(path,400,{ caller:tenantAdmin,body:{ ...lead,...extra } })
+  const first = await request(path,201,create)
+  assert.equal((await request(path,201,create)).text,first.text)
+  const parent = first.value.agent_id
+  const body = { ...lead,agent_key:'sub',display_name:'Sub',reports_to_agent_id:parent }
+  await request(path,404,{ caller:beta,body })
+  const sub = (await request(path,201,{ caller:tenantAdmin,body })).value
+  const url = path + '/' + sub.agent_id
+  const patch = (changes,caller = tenantAdmin) => ({ method:'PATCH',caller,body:changes })
+  const list = (await request(path,200,{ caller:memberR7 })).value
+  assert.equal(list.org_tree[0].children[0].agent_id,sub.agent_id)
+  assert.deepEqual(list.summary,{ total:2,active:2,paused:0,terminated:0,total_monthly_budget_fen:200 })
+  for (const id of [parent,sub.agent_id])
+    await request(path + '/' + parent,400,patch({ reports_to_agent_id:id }))
+  await request(url,404,patch({ status:'paused' },beta))
+  await forbidden(url,patch({ status:'paused' },memberR7))
+  await forbidden(url + '/heartbeat',{ caller:worker,body:{} })
+  assert.equal((await request(url,200,patch({ role_title:'Engineer' }))).value.role_title,'Engineer')
+  for (const status of ['paused','active','terminated']) {
+    assert.equal((await request(url,200,patch({ status }))).value.status,status)
+    const { value } = await request(url + '/heartbeat',200,{ caller:managerR7,body:{} })
+    assert.equal(value.healthy,status === 'active')
+    assert.ok(value.simulated && value.heartbeat_at)
+  }
+  assert.equal((await auditR7(parent)).length,1)
+  assert.deepEqual((await auditR7(sub.agent_id)).map(r => r.operation).sort(),
+    ['createAgent',...Array(3).fill('heartbeatAgent'),...Array(4).fill('updateAgent')])
+})
+
+test('R7 channel registry, secret rejection, mandatory stripping and single dispatch audit', async () => {
+  const path = '/v1/internal/connectors', caller = tenantAdmin
+  const create = type => ({ connector_type:type,connector_key:type,display_name:type,config_safe:{ app_id:'demo' } })
+  await forbidden(path,{ caller:memberR7,body:create('dingtalk') })
+  for (const type of ['dingtalk','feishu','paperclip'])
+    await request(path,201,{ caller,body:create(type) })
+  const list = (await request(path,200,{ caller:memberR7 })).value
+  assert.equal(list.connectors.length,3)
+  assert.equal(list.supported_types.length,7)
+  const { connector_id } = list.connectors.find(c => c.connector_type === 'dingtalk')
+  const url = path + '/' + connector_id
+  const patch = { method:'PATCH',caller,body:{ display_name:'Sales',redaction_policy:{ strip_fields:[] } } }
+  const fields = ['cost_fen','internal_cost','margin_rate','oa_instance']
+  assert.deepEqual((await request(url,200,patch)).value.redaction_policy.strip_fields,fields)
+  const payload = { text:'hello',nested:[{ cost_fen:1,internal_cost:1,margin_rate:1,oa_instance:'demo',ok:true }] }
+  const send = { caller,key:null,body:{ payload,idempotency_key:'sales-once' } }
+  for (const [route,options] of [[url,patch],[url + '/test',{ body:{} }],[url + '/dispatch',send]]) {
+    await request(route,404,{ ...options,caller:beta })
+    await forbidden(route,{ ...options,caller:memberR7 })
+  }
+  const health = (await request(url + '/test',200,{ caller,body:{} })).value
+  assert.ok(health.simulated && health.last_checked_at)
+  assert.equal(health.health_status,'mock_ready')
+  for (const name of ['app_secret','api_key','token','webhook_secret']) {
+    const bad = { [name]:'not-a-real-val' }
+    for (const [route,method,body] of [[path,'POST',{ ...create('oa'),...bad }],
+      [url,'PATCH',{ config_safe:{ nested:[bad] } }],[url,'PATCH',{ redaction_policy:bad }],
+      [url + '/dispatch','POST',{ payload:{ nested:[bad] } }]]) {
+      const result = await request(route,400,{ caller,method,body })
+      assert.equal(result.value.code,'secret_field_forbidden')
+      assert.doesNotMatch(result.text,/not-a-real-val/)
+    }
+  }
+  const result = await request(url + '/dispatch',200,send)
+  assert.deepEqual(result.value.payload_sent,{ text:'hello',nested:[{ ok:true }] })
+  assert.deepEqual(result.value.redacted_fields,fields)
+  assert.equal((await request(url + '/dispatch',200,send)).text,result.text)
+  assert.equal((await request(url + '/dispatch',200,{ caller,key:'sales-once',body:{ payload } })).text,result.text)
+  await request(url + '/dispatch',409,{ ...send,body:{ ...send.body,payload:{} } })
+  const audit = await auditR7(connector_id)
+  assert.deepEqual(audit.map(r => r.operation).sort(),['createConnector','dispatchConnector','testConnector','updateConnector'])
+  assert.doesNotMatch(JSON.stringify(audit) + (await request(path,200,{ caller })).text,/not-a-real-val/)
+  await request(url,200,{ ...patch,body:{ mode:'live' } })
+  assert.equal((await request(url + '/test',200,{ caller,body:{} })).value.health_status,'disconnected')
+  const live = (await request(url + '/dispatch',200,{ caller,body:{ payload } })).value
+  assert.equal(live.receipt.accepted,false)
+  assert.equal(live.payload_sent,null)
+})
