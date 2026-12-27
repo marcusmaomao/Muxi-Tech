@@ -1,10 +1,10 @@
-# Paperclip 企业协作中控台 · PCX-S1
+# Paperclip 企业协作中控台 · PCX-S2
 
-Slice 1 implements the five directory and operation endpoints numbered 1–4 and 18 in the frozen [OpenAPI contract](contracts/openapi.json). Run commands from this directory with Node.js 22 or 24.
+Slice 1 implements the five directory and operation endpoints numbered 1–4 and 18 in the frozen [OpenAPI contract](contracts/openapi.json). Slice 2 adds room planning, confirmation, consent and room reads at endpoints 5–8 and 19. Run commands from this directory with Node.js 22 or 24.
 
 ## Database and simulation boundary
 
-PostgreSQL 16 is real. The HTTP service checks that its login is `pcx_runtime` with `NOSUPERUSER NOBYPASSRLS NOINHERIT`. A transaction selects a tenant role and sets `app.tenant_id` locally. The 15 DevKit tables enforce role-based RLS. All five new tables additionally require the matching tenant setting. Never give end users runtime credentials. The service is trusted to choose the role from the verified token.
+PostgreSQL 16 is real. The HTTP service checks that its login is `pcx_runtime` with `NOSUPERUSER NOBYPASSRLS NOINHERIT`. A transaction selects a tenant role and sets `app.tenant_id` locally. The 15 DevKit tables enforce role-based RLS. All eight S1 and S2 tables additionally require the matching tenant setting. Never give end users runtime credentials. The service is trusted to choose the role from the verified token.
 
 Paperclip, OA and the external ledger are fault-injectable mock adapters in [src/adapters.mjs](src/adapters.mjs). Pass a callback that throws to `mockAdapters` to simulate a failure. These routes make no external calls. Signed test tokens simulate employee login and worker authentication, including the worker mTLS boundary. This slice provides no production authentication, live HR sync or external approvals.
 
@@ -47,7 +47,7 @@ Keep the generated credentials for subsequent use. Check `GET /healthz` on the c
 | `PCX_AUTH_SECRET` | Shared HMAC secret. Omission generates a random process-local key suitable for in-process tests only. |
 | `PORT`, `PYTHON_BIN` | Default to 3000 and `python3`. |
 
-Migration 001 owns its transaction. The runner serializes migrations, checks recorded hashes and adopts an unrecorded existing schema only after checking all 15 core tables and forced RLS. Migration 002 and its record commit together. An existing tenant needs provisioning to receive the new grants.
+Migration 001 owns its transaction. The runner serializes migrations, checks recorded hashes and adopts an unrecorded existing schema only after checking all 15 core tables and forced RLS. Migrations 002 and 003 each commit with their own history record. An existing tenant needs provisioning to receive the new grants.
 
 ## Try an import
 
@@ -83,3 +83,15 @@ Use `Authorization: Bearer <token>` and a unique `Idempotency-Key` per write. Th
 - Both modes upsert supplied records. Omitted records never imply departure. Provide referenced units and persons within the batch. Source versions must increase in numeric-aware string order. Preview uses the current UTC date and inclusive CSV end dates. Equal or reversed dates block publication. Only current eligible assignments project. A changed baseline or date requires a new preview.
 - Each `blocking_errors` item is a JSON string with `entity`, CSV `row`, `code` and `reason`. The API caps each list at 100 entries. The database retains the full issues. Roles outside `employee`, `propose` and `review` require independent review on a new or changed grant. The reviewer must be a different active employee with `directory_approver`, `directory_admin`, `approver` or `admin`.
 - `SuspendInput` accepts only `source`, `external_id` (person ID), `effective_at` and `event_id`. The last two map to occurrence time and source version. Numeric IDs and simple versions such as `event-10` also carry a monotonic counter. Opaque IDs use timestamp ordering. An ignored event returns a successful operation with `suspension/ignored/` in its reference. Imports preserve suspension. Reactivation is outside the frozen input schema.
+
+
+## Private quote rooms
+
+Provision existing tenants again after migration 003. The directory role manages the private roster in `pcx.project_member(tenant_id, project_ref, person_id, active)`. Each participant needs active project membership and a current directory assignment. This slice uses the quote template with a `propose` initiator and three distinct invitees for `sales_lead`, `review` and `finance`. The instruction is descriptive. The bridge preference is stored for future integration. Only the internal channel is simulated.
+
+1. Post the intent to `/v1/room-plans`. Read the plan using the returned `resource_ref`. The initiator sees candidate identities. Other employees see their own seats and opaque placeholders for everyone else.
+2. Post the plan's `scope_version` and selected seat IDs in `seats` to its `/confirm` path. Choose one person per role and optionally include assistants belonging to the initiator or selected people. Invitations last 24 hours. A rejection or expiry allows a replacement from the same plan. Reconfirmation requires fresh consent.
+3. Each owner posts a separate decision to `/consents` for each selected seat. Use the current plan ETag for each write. The scope ceiling is `technical.read` and `draft.write`. Use empty scopes for `reject` or `revoke`. After verified readback, the plan ID also identifies the room at `/v1/rooms/{roomId}`.
+4. Inject `mockAdapters(callback)` as the third argument to `createService`. Throw on `addMember` by member reference or one-based index. The operation reference identifies the failed stage and compensation outcome. Its ID matches the audit event. Replaying the same request returns that operation. To retry after compensation, read the new plan ETag and repeat the acceptance with a new idempotency key. The original grants and expiry remain in force. A `manual` status requires checking the channel for incomplete cleanup.
+
+Channel membership lives in memory for the lifetime of the mock adapter. The database stores verified membership and audit evidence. External effects and PostgreSQL commits are separate.
