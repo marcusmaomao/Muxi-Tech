@@ -13,8 +13,16 @@ const form = document.querySelector('form')
 form.onsubmit = e => e.preventDefault()
 for (const button of form.querySelectorAll('button')) button.type = 'button'
 const panels = ['collab','directory','room','tasks','quote','register','audit']
+const rightPanels = { permissions:'room-info',whiteboard:'whiteboard-panel',feishu:'feishu-panel',receipts:'receipts-panel' }
+function rightTab(name) {
+  for (const [key,panel] of Object.entries(rightPanels)) {
+    $(panel).hidden = key !== name
+    $('right-tab-' + key).setAttribute('aria-pressed',String(key === name))
+  }
+}
+for (const key of Object.keys(rightPanels)) $('right-tab-' + key).onclick = () => rightTab(key)
 function tab(name) {
-  $('room-info').hidden = name !== 'collab'
+  rightTab(name === 'collab' ? 'permissions' : 'receipts')
   for (const item of panels) {
     $(['audit','register'].includes(item) ? item + '-panel' : item).hidden = item !== name
     $('nav-' + item).setAttribute('aria-current', String(item === name))
@@ -35,13 +43,13 @@ const current = () => path(value('business'),Number(value('version')))
 const lookup = () => path(value('lookup'),Number(value('lookup-version')))
 const reapprove = () => '需新建 V' + ((receipt?.data.version_no || Number(value('version'))) + 1) + ' 重新审批'
 
-async function request(url, body, { auth = bearer, etag, idem, scope, background } = {}) {
+async function request(url, body, { auth = bearer, etag, idem, scope, background, method } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (scope) headers['x-feishu-group-scope'] = scope
   if (auth) headers.Authorization = 'Bearer ' + auth
   if (body && url.startsWith('/v1/')) headers['Idempotency-Key'] = idem || id()
   if (etag) headers['If-Match'] = etag
-  const res = await fetch(url, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body) })
+  const res = await fetch(url, { method: method ?? (body ? 'POST' : 'GET'), headers, body: JSON.stringify(body) })
   const data = await res.json()
   if (!background) lastStatus = res.status
   if (!res.ok) throw Object.assign(new Error(data.code + ' · ' + data.reason), { code: data.code })
@@ -126,7 +134,9 @@ function switchSession() {
   return perform('切换身份',async () => {
     if (tenant !== value('tenant')) reset()
     tenant = value('tenant')
-    $('compose').value = ''
+    $('compose').value = $('room-search').value = ''
+    clearEditors()
+    setFilter('all')
     actor = employee() ? (value('role') === 'employee' ? 'U01' : value('role')) : 'worker-1'
     bearer = null
     bearer = await session(employee() ? 'employee' : 'worker',actor)
@@ -364,7 +374,8 @@ bind('add-cost',async () => {
   await costs()
 })
 
-let selectedRoom, mock, questions = []
+let selectedRoom, mock, questions = [], available = [], messages = [], filter = 'all'
+const mappingPath = '/v1/internal/feishu/user-mappings'
 const roomPath = () => '/v1/internal/rooms/' + selectedRoom.room_id
 const bridgePath = () => roomPath() + '/feishu-bridge'
 function control(label, testId, work) {
@@ -380,7 +391,14 @@ function badge(label, style) {
 }
 
 async function refreshRooms(preferred = selectedRoom?.room_id) {
-  for (const name of ['room-list','needs-you','timeline','roster','bridge-status','guests','delivery','question-target'])
+  const previous = selectedRoom?.room_id
+  available = messages = questions = []
+  $('attention').hidden = true
+  show('attention','')
+  $('attention').onclick = null
+  $('board-editor').disabled = $('mapping-editor').disabled = $('pull-feishu-messages').disabled = true
+  for (const name of ['room-list','needs-you','timeline','humans','agents','mentions','bridge-status','guests',
+    'delivery','question-target','board-items','mapping-list','quote-watch'])
     $(name).replaceChildren()
   for (const name of ['bridge-retry','drift','bridge-check','bridge-fix','guest-post','outbound','fail-chat'])
     $(name).hidden = true
@@ -389,6 +407,7 @@ async function refreshRooms(preferred = selectedRoom?.room_id) {
   show('room-title','房间协作')
   show('inbox-count','0')
   show('timeline',employee() ? '发布组织目录后，前往建房规划邀请成员。' : '请选择员工视角进入房间。')
+  show('humans','请选择房间')
   if (!employee()) return
   const { data } = await request('/_demo/rooms')
   if (!data.mock && mock !== false) $('group-scope').value = 'none'
@@ -396,33 +415,54 @@ async function refreshRooms(preferred = selectedRoom?.room_id) {
   show('bridge-mode',mock ? ' · 飞书模拟' : ' · 飞书实时模式，建群与推送会调用真实接口')
   $('fail-chat').hidden = !mock
   selectedRoom = data.rooms.find(r => r.room_id === preferred) || data.rooms[0]
-  for (const r of data.rooms) {
-    rooms.set(r.business_no,r.room_id)
-    const button = control(r.project_ref + '  /  ' + r.business_no,'room-' + r.business_no,() => openRoom(r.room_id))
-    button.setAttribute('aria-current',String(r === selectedRoom))
-    $('room-list').append(button)
-  }
-  if (!selectedRoom) show('room-list','暂无房间')
-  const { data: inbox } = await request('/v1/internal/inbox/needs-you')
-  renderInbox(inbox)
+  available = data.rooms
+  if (previous !== selectedRoom?.room_id) clearEditors()
+  for (const r of available) rooms.set(r.business_no,r.room_id)
+  const [inbox,mappings] = await Promise.all(['/v1/internal/inbox/needs-you',mappingPath].map(url => request(url)))
+  renderInbox(inbox.data)
+  renderMappings(mappings.data.mappings)
   if (!selectedRoom) return
   const { business_no, project_ref, owner_id, members } = selectedRoom
   show('room-title',business_no + ' · ' + project_ref)
   $('composer').disabled = false
-  $('roster').append(element('div',owner_id + ' · 房主 / 显式派工'))
+  show('humans',owner_id + ' · 房主 / 显式派工')
   const humans = [owner_id]
   for (const m of members) {
     if (!m.agent) humans.push(m.owner)
-    $('roster').append(element('div',m.agent ? m.agent + ' · 技术读取 / 责任人 ' + m.owner : m.owner + ' · 真人成员'))
+    $(m.agent ? 'agents' : 'humans').append(element('div',m.agent ? m.agent + ' · 技术读取 / 责任人 ' + m.owner : m.owner + ' · 真人成员'))
   }
   for (const person of humans) $('question-target').append(element('option',person))
-  const { data: timeline } = await request(roomPath() + '/messages')
-  renderTimeline(timeline)
-  renderBridge((await request(bridgePath())).data)
+  for (const ref of new Set([...humans,...members.map(m => m.agent).filter(Boolean)])) {
+    const chip = element('button','@' + ref,'mention-' + ref)
+    chip.type = 'button'
+    chip.onclick = () => {
+      const box = $('compose')
+      box.setRangeText('@' + ref + ' ',box.selectionStart,box.selectionEnd,'end')
+      box.focus()
+    }
+    $('mentions').append(chip)
+  }
+  const [timeline,bridge,board] = await Promise.all(
+    [roomPath() + '/messages',bridgePath(),roomPath() + '/whiteboard'].map(url => request(url)))
+  renderTimeline(timeline.data)
+  renderBridge(bridge.data)
+  $('board-editor').disabled = false
+  renderBoard(board.data.items)
+}
+
+function renderMappings(mappings) {
+  const humans = selectedRoom ? [selectedRoom.owner_id,...selectedRoom.members.filter(m => !m.agent).map(m => m.owner)] : []
+  $('mapping-editor').disabled = !['U01','U04'].includes(actor) && !available.some(r => r.owner_id === actor)
+  const mapped = new Map(mappings.map(m => [m.user_id,m]))
+  for (const user of new Set([...humans,...mapped.keys()])) {
+    const m = mapped.get(user)
+    $('mapping-list').append(element('div',[user,m?.display_name,m?.feishu_open_id || '未映射'].filter(Boolean).join(' · ')))
+  }
 }
 
 async function openRoom(ref) {
   $('compose').value = ''
+  setFilter('all')
   tab('collab')
   await refreshRooms(ref)
 }
@@ -430,10 +470,16 @@ async function openRoom(ref) {
 function renderInbox(inbox) {
   $('needs-you').replaceChildren()
   questions = inbox.open_questions
+  renderRooms()
+  const latest = questions.at(-1)
+  $('attention').hidden = !latest
+  const name = available.find(r => r.room_id === latest?.room_id)?.business_no
+  show('attention',latest ? '需要你处理 · ' + questions.length + '　' + (name || latest.room_id) + '　' + latest.prompt : '')
+  $('attention').onclick = () => perform('查看提问',() => focusQuestion(latest))
   const count = questions.length + inbox.pending_seat_consents.length
   show('inbox-count',count)
   if (!count) show('needs-you','暂无待办')
-  for (const q of questions) $('needs-you').append(control(q.prompt,'inbox-question',() => openRoom(q.room_id)))
+  for (const q of questions) $('needs-you').append(control(q.prompt,'inbox-question',() => focusQuestion(q)))
   for (const seat of inbox.pending_seat_consents) $('needs-you').append(control(seat.business_no + ' · ' + seat.role_code,
     'inbox-seat',async () => {
       tab('room')
@@ -445,22 +491,34 @@ function renderInbox(inbox) {
 
 function renderTimeline(timeline) {
   $('timeline').replaceChildren()
-  for (const message of timeline.messages) renderMessage(message)
-  if (!timeline.messages.length) show('timeline','暂无消息，开始第一条讨论吧。')
+  messages = timeline.messages
+  for (const message of messages) {
+    const question = !!message.meta.question_id, inbound = message.source_channel.startsWith('feishu')
+    if (filter === 'all' || (filter === 'question' && question) || (filter === 'feishu' && inbound) ||
+        (filter === 'discussion' && message.kind === 'discussion' && !question && !inbound) ||
+        (filter === 'receipt' && message.kind === 'receipt')) renderMessage(message)
+  }
+  if (!$('timeline').children.length) show('timeline',filter === 'all' ? '暂无消息，开始第一条讨论吧。' : '暂无此类消息')
   $('timeline').scrollTop = $('timeline').scrollHeight
 }
 
-// Poll only the visible room. Ignore replies from an earlier identity or room.
+// The inbox is global. Poll timeline and shared progress only while visible.
 async function pollRoom() {
-  const room = selectedRoom
+  const room = selectedRoom, identity = bearer
   try {
-    if (!room || document.hidden || $('collab').hidden || form.inert) return
-    const [timeline,inbox] = await Promise.all([roomPath() + '/messages','/v1/internal/inbox/needs-you']
-      .map(url => request(url,undefined,{ background:true })))
-    if (room !== selectedRoom || form.inert || $('collab').hidden ||
-        [...$('timeline').querySelectorAll('input')].some(input => input.value || input === document.activeElement)) return
+    if (!identity || !employee() || document.hidden || form.inert) return
+    const background = url => request(url,undefined,{ background:true })
+    const [inbox,timeline,board] = await Promise.all([
+      background('/v1/internal/inbox/needs-you'),
+      room && !$('collab').hidden && background(roomPath() + '/messages'),
+      room && !$('whiteboard-panel').hidden && background(roomPath() + '/whiteboard')
+    ])
+    if (identity !== bearer || room !== selectedRoom || form.inert) return
     renderInbox(inbox.data)
-    if (timeline.data.messages.length !== $('timeline').children.length) renderTimeline(timeline.data)
+    if (board) renderBoard(board.data.items)
+    if (!timeline || $('collab').hidden ||
+        [...$('timeline').querySelectorAll('input')].some(input => input.value || input === document.activeElement)) return
+    if (timeline.data.messages.length !== messages.length) renderTimeline(timeline.data)
     show('reload','刷新动态')
   } catch {
     if (room === selectedRoom) show('reload','更新失败 · 重试')
@@ -478,6 +536,7 @@ function renderMessage(m) {
     badge(m.kind,m.kind),element('span',m.sender_ref),element('p',m.body))
   if (m.meta.question_id && !m.meta.answer) {
     row.className += ' question'
+    row.dataset.question = m.meta.question_id
     row.append(element('small','向 ' + m.mentions.join('、') + ' 提问'))
     const q = questions.find(q => q.question_id === m.meta.question_id)
     if (q) {
@@ -495,7 +554,9 @@ function renderBridge({ bridge, guests, outbox }) {
   const { group_scope, sync_status, push_paused, last_error } = bridge
   $('bridge-status').append(badge(sync_status,sync_status),element('span',group_scope),
     element('div',push_paused ? '推送暂停 · ' + last_error : '推送正常'))
-  $('bridge-retry').hidden = sync_status !== 'failed'
+  $('pull-feishu-messages').disabled = !bridge.chat_id || group_scope !== 'internal'
+  if (group_scope !== 'internal') show('quote-watch','仅支持内部群，客户发言须经访客审核。')
+  $('bridge-retry').hidden = !['failed','drifted_paused'].includes(sync_status)
   $('drift').hidden = !mock || !bridge.chat_id
   $('bridge-check').hidden = !bridge.chat_id
   $('bridge-fix').hidden = !mock || sync_status !== 'drifted_paused'
@@ -525,6 +586,9 @@ $('mode').onchange = () => {
   const dispatch = value('mode') === 'dispatch'
   $('target-label').hidden = value('mode') !== 'question'
   $('dispatch-note').hidden = !dispatch
+  for (const b of $('modes').children) b.setAttribute('aria-pressed',String(b.id === 'mode-' + value('mode')))
+  show('mode-hint',dispatch ? '提交后创建工作单。' : value('mode') === 'question'
+    ? '进入回答人的待办，不触发审批。' : '讨论和 @ 提及不会派工或计票。')
   $('compose').placeholder = dispatch ? '输入工作单引用' : '输入消息，@ 提及不会自动派工'
   show('send',dispatch ? '确认派工' : value('mode') === 'question' ? '提交问题' : '发送')
 }
@@ -559,5 +623,100 @@ bind('guest-post',() => updateRoom('/v1/internal/feishu/events',{
 bind('outbound',() => updateRoom(bridgePath() + '/outbound',{
   message_kind:'discussion',text:'交付计划已确认',payload:{ cost_fen:100,details:{ margin_rate:15,oa_instance:'demo' } }
 }))
+function renderRooms() {
+  $('room-list').replaceChildren()
+  const term = value('room-search').toLowerCase()
+  for (const r of available) {
+    const name = r.project_ref + ' / ' + r.business_no
+    if (!name.toLowerCase().includes(term)) continue
+    const button = control(name,'room-' + r.business_no,() => openRoom(r.room_id))
+    button.setAttribute('aria-current',String(r === selectedRoom))
+    const state = r.sync_status || 'none'
+    const dot = element('span','')
+    dot.className = 'dot ' + state
+    dot.title = '飞书 · ' + state
+    dot.setAttribute('aria-label',dot.title)
+    button.prepend(dot)
+    button.append(badge(questions.filter(q => q.room_id === r.room_id).length,'pending'))
+    $('room-list').append(button)
+  }
+  if (!$('room-list').children.length) show('room-list',term ? '无匹配房间' : '暂无房间')
+}
+$('room-search').oninput = renderRooms
+
+async function focusQuestion(q) {
+  $('room-search').value = ''
+  await openRoom(q.room_id)
+  requestAnimationFrame(() => {
+    const row = [...$('timeline').children].find(node => node.dataset.question === q.question_id)
+    row?.scrollIntoView({ block:'center' })
+    row?.querySelector('input')?.focus()
+  })
+}
+
+function setFilter(type) {
+  filter = type
+  for (const b of $('filters').children) b.setAttribute('aria-pressed',String(b.id === 'filter-' + type))
+  renderTimeline({ messages })
+}
+for (const b of $('filters').children) b.onclick = () => setFilter(b.id.slice(7))
+for (const b of $('modes').children) b.onclick = () => {
+  $('mode').value = b.id.slice(5)
+  $('mode').onchange()
+}
+function editBoard(item) {
+  $('board-key').value = item.item_key || ''
+  $('board-title').value = item.title || ''
+  $('board-status').value = item.status || 'in_progress'
+  $('board-owner').value = item.owner_user_id || ''
+  $('board-evidence').value = item.evidence_ref || ''
+  $('board-unblocks').value = item.unblocks || ''
+  $('board-archived').checked = !!item.archived
+}
+function clearEditors() {
+  editBoard({})
+  for (const field of ['mapping-user','mapping-name','mapping-open']) $(field).value = ''
+}
+function renderBoard(items) {
+  const list = $('board-items')
+  list.replaceChildren()
+  for (const { value:status,text } of $('board-status').options) {
+    const group = items.filter(i => i.status === status)
+    list.append(badge(text + ' · ' + group.length,status))
+    for (const item of group) {
+      const card = element('button','', 'board-item-' + item.item_key)
+      card.type = 'button'
+      card.append(element('div',(item.archived ? '已归档 · ' : '') + item.item_key + ' · ' + item.title),
+        element('small',[item.owner_user_id,item.evidence_ref,item.unblocks && '解除 ' + item.unblocks,
+          item.updated_by + ' 更新'].filter(Boolean).join(' / ')))
+      card.onclick = () => { editBoard(item); $('board-title').focus() }
+      list.append(card)
+    }
+  }
+}
+bind('board-save',async () => {
+  const key = value('board-key'), title = value('board-title')
+  if (!key || !title) return '请填写条目编号和标题'
+  await updateRoom(roomPath() + '/whiteboard/' + encodeURIComponent(key),{
+    title,status:value('board-status'),owner_user_id:value('board-owner') || null,
+    evidence_ref:value('board-evidence') || null,unblocks:value('board-unblocks') || null,
+    archived:$('board-archived').checked
+  },{ method:'PUT' })
+  editBoard({})
+})
+bind('mapping-save',async () => {
+  await updateRoom(mappingPath,{ user_id:value('mapping-user'),feishu_open_id:value('mapping-open'),
+    display_name:value('mapping-name') || null },{ method:'PUT' })
+})
+bind('pull-feishu-messages',async () => {
+  const { data } = await request(bridgePath() + '/pull-messages',{})
+  const summary = data.quote_watch_summary
+  renderTimeline((await request(roomPath() + '/messages')).data)
+  const watch = $('quote-watch')
+  watch.replaceChildren(element('strong','报价盯盘 · 只读 · ' + summary.matched_count + ' 条'),
+    element('div',summary.keywords.join(' / ')))
+  for (const item of summary.items) watch.append(element('p',item.sender_ref + ' · ' + item.excerpt))
+  return '新增 ' + data.inserted_count + ' 条，去重 ' + data.deduplicated_count + ' 条'
+})
 switchSession()
 setTimeout(pollRoom,5000)

@@ -19,10 +19,12 @@
     <span id="actor"></span>
   </section>
 </header>
+<button id="attention" hidden></button>
 <main>
   <nav aria-label="业务流程">
     <button id="nav-collab">房间协作</button>
     <small>项目与房间</small>
+    <input type="search" id="room-search" data-testid="room-search" aria-label="搜索房间" placeholder="搜索项目或房间">
     <div id="room-list"></div>
     <h2>需要你处理 <span id="inbox-count">0</span></h2>
     <div id="needs-you" aria-label="Needs You"></div>
@@ -39,14 +41,25 @@
     <div role="status" id="status" data-seq="0">正在建立演示会话…</div>
     <section id="collab" hidden>
       <div class="row"><h1 id="room-title">房间协作</h1><button id="reload">刷新动态</button></div>
+      <div id="filters" class="segments" aria-label="消息类型">
+        <button id="filter-all" data-testid="filter-all">全部</button><button id="filter-discussion" data-testid="filter-discussion">讨论</button>
+        <button id="filter-receipt" data-testid="filter-receipt">委派回执</button><button id="filter-question" data-testid="filter-question">提问</button>
+        <button id="filter-feishu" data-testid="filter-feishu">飞书入站</button>
+      </div>
       <div id="timeline" aria-live="polite"></div>
       <fieldset id="composer" disabled>
+        <div id="mentions" class="segments"></div>
         <div class="row">
-          <select id="mode" aria-label="发送模式"><option value="discussion">普通讨论</option><option value="dispatch">显式派工</option><option value="question">向人提问</option></select>
+          <div class="segments" id="modes">
+            <button id="mode-discussion">普通讨论</button><button id="mode-question">向人提问</button>
+            <button id="mode-dispatch">显式派工</button>
+          </div>
+          <select id="mode" tabindex="-1" aria-label="发送模式"><option value="discussion">普通讨论</option><option value="dispatch">显式派工</option><option value="question">向人提问</option></select>
           <label id="target-label" hidden>回答人<select id="question-target"></select></label>
           <span id="dispatch-note" hidden>仅房主可派给 worker-1</span>
         </div>
-        <div class="row"><input id="compose" class="grow" aria-label="消息内容" placeholder="输入讨论内容，@ 提及不会自动派工"><button id="send" class="primary">发送</button></div>
+        <small id="mode-hint"></small>
+        <div class="row"><textarea rows="2" id="compose" class="grow" aria-label="消息内容"></textarea><button id="send" class="primary">发送</button></div>
       </fieldset>
     </section>
     <section id="directory">
@@ -112,9 +125,37 @@
     </section>
   </article>
   <aside>
-    <section id="room-info" hidden>
-      <h2>成员与助手职责</h2>
-      <div id="roster"></div>
+    <div class="segments" id="right-tabs">
+      <button id="right-tab-permissions" data-testid="right-tab-permissions">许可与成员</button><button id="right-tab-whiteboard" data-testid="right-tab-whiteboard">进展白板</button>
+      <button id="right-tab-feishu" data-testid="right-tab-feishu">飞书盯盘</button><button id="right-tab-receipts" data-testid="right-tab-receipts">回执与日志</button>
+    </div>
+    <section id="room-info">
+      <div id="roster">
+        <h2>房间成员身份</h2><div id="humans"></div>
+        <h2>助手授权与责任人</h2><div id="agents"></div>
+      </div>
+      <h2>业务审批边界</h2>
+      <p>只有房主可显式派工。助手不能签批，申请人不能自批。讨论、白板和飞书消息均不计票。</p>
+    </section>
+    <section id="whiteboard-panel" hidden>
+      <h2>共享进展</h2>
+      <div id="board-items"></div>
+      <h2>添加或更新进展</h2>
+      <fieldset id="board-editor" class="editor" disabled>
+        <label>条目编号<input id="board-key" name="item_key" placeholder="例如 price"></label>
+        <label>状态<select id="board-status" name="status">
+          <option value="in_progress">进行中</option><option value="blocked">阻塞</option>
+          <option value="ready">已就绪</option><option value="milestone">里程碑</option>
+        </select></label>
+        <label class="wide">标题<input id="board-title" name="title"></label>
+        <label>责任人<input id="board-owner" name="owner_user_id"></label>
+        <label>证据引用<input id="board-evidence" name="evidence_ref"></label>
+        <label class="wide">可解除的阻塞<input id="board-unblocks" name="unblocks"></label>
+        <label><input type="checkbox" id="board-archived">归档</label>
+        <button class="primary" id="board-save">保存进展</button>
+      </fieldset>
+    </section>
+    <section id="feishu-panel" hidden>
       <h2>飞书群桥接</h2>
       <div id="bridge-status"></div>
       <div class="row"><button id="bridge-retry">重试建群</button><button id="drift">模拟成员漂移</button>
@@ -122,11 +163,23 @@
       <div id="guests"></div>
       <div class="row"><button id="guest-post">模拟客户发言</button><button id="outbound">发送脱敏测试</button></div>
       <div id="delivery"></div>
+      <button id="pull-feishu-messages" data-testid="pull-feishu-messages" class="primary" disabled>一键拉取群消息</button>
+      <div id="quote-watch" aria-live="polite"></div>
+      <h2>员工 open_id 映射</h2>
+      <div id="mapping-list"></div>
+      <fieldset class="editor" id="mapping-editor" disabled>
+        <label>员工编号<input id="mapping-user" placeholder="U01"></label>
+        <label>显示名<input id="mapping-name"></label>
+        <label class="wide">飞书 open_id<input id="mapping-open" placeholder="ou_"></label>
+        <button class="wide" id="mapping-save">保存映射</button>
+      </fieldset>
     </section>
+    <section id="receipts-panel" hidden>
     <h2>实时回执</h2>
     <div id="receipt">选择报价版本后查看</div>
     <h2>操作记录</h2>
     <div id="history"></div>
+    </section>
   </aside>
 </main>
 </form>

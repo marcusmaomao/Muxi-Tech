@@ -8,10 +8,10 @@ import { authenticate, hasRole } from './auth.mjs'
 import { canonical, fail, field, validDay } from './common.mjs'
 import { idempotent } from './idempotency.mjs'
 import { getOperation, getDiff, requireDirectoryRole, write } from './directory.mjs'
-import { bridgeRequest, groupScope } from './feishu_bridge.mjs'
+import { bridgeRequest, groupScope, userMappings } from './feishu_bridge.mjs'
 import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
-import { postMessage, listMessages, askQuestion, answerQuestion, needsYou } from './collab.mjs'
+import { postMessage, listMessages, askQuestion, answerQuestion, needsYou, whiteboard } from './collab.mjs'
 import { dispatchOrder, handoff, getTask } from './tasks.mjs'
 import { quote, enqueueEvent, rejectSignature, runApprovalWorker } from './quotes.mjs'
 import { registerQuote, reconcile, readReceipt, notify, auditTrace, checkTraceAccess, addCost, listCosts } from './actions.mjs'
@@ -46,6 +46,11 @@ internal('POST',/^\/v1\/internal\/questions\/([^/]+)\/answer$/,'answerQuestion',
 internal('GET',/^\/v1\/internal\/inbox\/needs-you$/,'needsYou',[{ employee: [] }])
 
 const employees = [{ employee: [] }]
+internal('GET',/^\/v1\/internal\/feishu\/user-mappings$/,'getMappings',employees)
+internal('PUT',/^\/v1\/internal\/feishu\/user-mappings$/,'putMapping',employees)
+internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/whiteboard$/,'getWhiteboard')
+internal('PUT',/^\/v1\/internal\/rooms\/([^/]+)\/whiteboard\/([^/]*)$/,'putWhiteboard',employees)
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge\/pull-messages$/,'pullFeishuBridge',employees)
 internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge$/,'getFeishuBridge',employees)
 internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge\/retry$/,'retryFeishuBridge',employees)
 internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/feishu-bridge\/reconcile$/,'reconcileFeishuBridge',employees)
@@ -69,9 +74,10 @@ async function input(req, op) {
     if (size > limit) fail(422, 'body_too_large')
     chunks.push(part)
   }
+  if (op.operationId === 'putMapping' && !size) fail(400,'invalid_mapping')
   if (!size) {
-    if (['notify','retryFeishuBridge','reconcileFeishuBridge','approveGuest'].includes(op.operationId)) return {}
-    if (op.requestBody || (op.internal && req.method === 'POST')) fail(422, 'missing_body')
+    if (['notify','pullFeishuBridge','retryFeishuBridge','reconcileFeishuBridge','approveGuest'].includes(op.operationId)) return {}
+    if (op.requestBody || (op.internal && ['POST','PUT'].includes(req.method))) fail(422, 'missing_body')
     return
   }
   let body
@@ -80,7 +86,9 @@ async function input(req, op) {
   } catch {
     fail(op.internal || actionRoutes.includes(op.operationId) || task || room || quoteRoutes.includes(op.operationId) ? 422 : 400, 'invalid_json')
   }
-  if (op.internal && req.method === 'POST') {
+  if (op.internal && ['POST','PUT'].includes(req.method)) {
+    if (op.operationId === 'putMapping' && (!body || typeof body !== 'object' || Array.isArray(body)))
+      fail(400,'invalid_mapping')
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
         (op.operationId === 'notify' && Object.keys(body).length)) fail(422,'invalid_body')
     return body
@@ -134,6 +142,11 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   const isQuote = quoteRoutes.includes(op.operationId)
   let [,id,number] = pattern.exec(path)
   const guestId = op.operationId === 'approveGuest' ? number : undefined
+  let item_key
+  if (op.operationId === 'putWhiteboard') {
+    try { item_key = decodeURIComponent(number) } catch { fail(422,'invalid_item_key') }
+    number = undefined
+  }
   if (guestId) number = undefined
   if (number) {
     try { id = decodeURIComponent(id) } catch { fail(422,'invalid_id') }
@@ -147,6 +160,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const ctx = { ...auth, trace_id, body, route: op.operationId, resource: id || body?.external_id || '',
     key: req.headers['idempotency-key'], match: id && body ? req.headers['if-match'] : undefined }
+  if (item_key !== undefined) ctx.item_key = item_key
   if (guestId) ctx.guest_id = guestId
   if (roomWrites.includes(ctx.route)) {
     ctx.feishu = adapters.feishu
@@ -176,6 +190,8 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (ctx.route === 'getMappings' || ctx.route === 'putMapping') return userMappings(client,ctx)
+    if (ctx.route === 'getWhiteboard' || ctx.route === 'putWhiteboard') return whiteboard(client,ctx)
     if (ctx.route.endsWith('FeishuBridge') || ['feishuEvent','approveGuest'].includes(ctx.route))
       return bridgeRequest(client,ctx,adapters.feishu)
     if (ctx.route === 'postMessage') return postMessage(client,ctx)

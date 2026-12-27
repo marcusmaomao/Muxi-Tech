@@ -63,3 +63,52 @@ nav button { padding:8px 12px }
 #roster { line-height:1.9 }
 #delivery { color:var(--teal) }
 button:disabled { opacity:.55; cursor:default }
+
+#attention { display:block; width:100%; background:#ffedc3; border:0; border-radius:0; color:#753907; font-weight:700; padding:9px 3vw; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#attention:hover { background:#ffdf95 }
+#room-list { margin-top:6px }
+#room-list button { display:flex; gap:7px; align-items:center; padding:7px; font-size:13px }
+.pending { margin:0 0 0 auto; border-radius:12px }
+.dot { width:9px; height:9px; flex:none; border-radius:50%; background:#9cacb6 }
+.dot.synced { background:#119567 }
+.dot.drifted_paused { background:#db8800 }
+.dot.failed { background:#c33e35 }
+.segments { display:flex; gap:4px; flex-wrap:wrap }
+.segments button { padding:5px 9px; min-height:32px; border:0; background:transparent; font-size:13px; color:#466274 }
+.segments button:hover,#board-items button:hover { background:#edf8f6 }
+.segments button[aria-pressed=true] { background:#d6eee9; color:#005b52; font-weight:700 }
+#filters { border-bottom:1px solid var(--line); padding-bottom:8px }
+#timeline { min-height:240px; max-height:38vh }
+#composer { margin-top:12px; padding:10px 12px }
+#composer .row { margin:7px 0; align-items:center }
+#compose { font:inherit; padding:9px; border:1px solid #becdd5; border-radius:7px; resize:vertical; min-width:120px }
+#mode { position:absolute; width:1px; height:1px; min-height:0; padding:0; clip-path:inset(50%) }
+#mode-hint,#board-items small { color:#536a79 }
+#mentions button { background:white; border:1px solid var(--line); color:#006b63; min-height:26px; padding:2px 8px; border-radius:14px }
+aside { padding:16px; overflow-wrap:anywhere; font-size:14px }
+#right-tabs { display:grid; grid-template-columns:repeat(4,1fr); padding-bottom:12px; border-bottom:1px solid var(--line); margin-bottom:16px }
+#right-tabs button { padding:6px 1px }
+aside h2 { margin:14px 0 8px; padding-top:12px }
+.editor { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; border:0; min-width:0; padding:0; margin:12px 0 }
+#board-items,#mapping-list,#quote-watch { max-height:26vh; overflow:auto }
+#board-items .badge { margin:5px 6px 5px 0 }
+#board-items button { display:block; width:100%; text-align:left; margin:4px 0; border-color:var(--line); overflow-wrap:anywhere }
+.blocked { background:#ffede8; color:#ad3823 }
+.ready { background:#dff6ec; color:#14674b }
+.milestone { background:#f3ebff; color:#773f99 }
+#quote-watch:not(:empty) { padding:12px; background:#edf8f6; color:#005b52; margin-top:12px; border-radius:9px }
+#quote-watch strong { font-size:15px }
+#quote-watch p { margin:7px 0 0; color:#214b4a }
+#pull-feishu-messages { width:100%; margin-top:10px }
+@media(min-width:1131px) {
+  main { grid-template-columns:196px minmax(0,1fr) minmax(350px,29%); gap:16px; padding:0 2vw; margin-top:16px }
+  header { padding:12px 2vw }
+  article { padding:16px 20px }
+  #status { margin-bottom:10px }
+  aside { max-height:calc(100vh - 160px); overflow:auto }
+  #right-tabs { position:sticky; top:0; background:white; z-index:1 }
+}
+@media(max-width:1130px) {
+  #right-tabs { grid-template-columns:repeat(2,1fr) }
+  #room-search { width:175px }
+}
