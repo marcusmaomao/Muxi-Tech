@@ -1,3 +1,4 @@
+import { createLiveFeishuBridge } from '../src/feishu_bridge.mjs'
 import { mockAdapters } from '../src/adapters.mjs'
 import { sample, invalid } from './sample.mjs'
 import { before, after, test, describe } from 'node:test'
@@ -401,6 +402,108 @@ describe('private quote rooms', () => {
     const timeline = id => '/v1/internal/rooms/' + id + '/messages'
     const counts = async () => (await db.admin.query(`SELECT
       (SELECT count(*) FROM pcx.task) AS tasks,(SELECT count(*) FROM pcx.vote) AS votes`)).rows[0]
+
+    function liveBridge(t, handle) {
+      for (const name of ['FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_OWNER_OPEN_ID']) {
+        const previous = process.env[name]
+        t.after(() => {
+          if (previous === undefined) delete process.env[name]
+          else process.env[name] = previous
+        })
+      }
+      process.env.FEISHU_APP_ID = 'demo-app'
+      process.env.FEISHU_APP_SECRET = 'demo-sec'
+      delete process.env.FEISHU_OWNER_OPEN_ID
+      return createLiveFeishuBridge({ fetch: async (url, options) => {
+        if (url.endsWith('/auth/v3/tenant_access_token/internal'))
+          return Response.json({ code:0, tenant_access_token:'demo-tok' })
+        return handle(url,options)
+      } })
+    }
+
+    test('R4 live chat filters open IDs and preserves safe Feishu errors', async t => {
+      const bodies = []
+      let response = () => Response.json({ code:0, data:{ chat_id:'oc_demo' } })
+      const bridge = liveBridge(t,(url,options) => {
+        assert.ok(url.endsWith('/im/v1/chats?user_id_type=open_id'))
+        assert.equal(options.method,'POST')
+        bodies.push(JSON.parse(options.body))
+        return response()
+      })
+      const input = { name:'Q-x', owner_id:'U04', members:['U04','U01','seller'], group_scope:'internal' }
+      await bridge.createChat(input)
+      assert.deepEqual(bodies[0],{ name:'Q-x', external:false })
+      process.env.FEISHU_OWNER_OPEN_ID = 'ou_owner1'
+      await bridge.createChat(input)
+      assert.equal(bodies[1].owner_id,'ou_owner1')
+      await bridge.createChat({ ...input, owner_id:'ou_boss', members:['ou_boss','ou_member2','U01','ou_'] })
+      assert.equal(bodies[2].owner_id,'ou_boss')
+      assert.deepEqual(bodies[2].user_id_list,['ou_member2'])
+
+      for (const status of [400,200]) {
+        response = () => Response.json({ code:99991672, msg:'Access denied' },{ status })
+        await assert.rejects(bridge.createChat(input),{
+          message: `Feishu HTTP ${status} (code=99991672): Access denied`
+        })
+      }
+      response = () => new Response('demo-sec',{ status:502 })
+      await assert.rejects(bridge.createChat(input),{ message:'Feishu HTTP 502' })
+      response = () => new Response('not JSON')
+      await assert.rejects(bridge.createChat(input),{ message:'Invalid Feishu response' })
+      response = () => Response.json({ code:1, tenant_access_token:'demo-new',
+        msg:'demo-sec demo-tok demo-new ' + 'x'.repeat(250) },{ status:400 })
+      await assert.rejects(bridge.createChat(input),{
+        message: 'Feishu HTTP 400 (code=1): ' + ('[redacted] '.repeat(3) + 'x'.repeat(250)).slice(0,200)
+      })
+    })
+
+    test('R4 live member read failure pauses delivery and retries reuse the created group', async t => {
+      let creates = 0, membersFail = true, expected
+      const feishu = liveBridge(t,(url,{ method }) => {
+        if (method === 'POST' && url.endsWith('/im/v1/chats?user_id_type=open_id')) {
+          creates++
+          return Response.json({ code:0, data:{ chat_id:'oc_demo1' } })
+        }
+        assert.ok(url.endsWith('/im/v1/chats/oc_demo1/members?member_id_type=open_id'))
+        if (method === 'POST') return Response.json({ code:0, data:{} })
+        if (membersFail) return Response.json({ code:99991672, msg:'Access denied' },{ status:400 })
+        return Response.json({ code:0, data:{ items:expected.map(member_id => ({ member_id })), has_more:false } })
+      })
+      const live = createService(db.pool,secret,{ ...adapters, feishu })
+      live.listen(0,'127.0.0.1')
+      await once(live,'listening')
+      const previous = base
+      t.after(async () => {
+        base = previous
+        await new Promise(resolve => live.close(resolve))
+      })
+      base = 'http://127.0.0.1:' + live.address().port
+      const { value } = await ready('Q-live','internal')
+      const path = '/v1/internal/rooms/' + value.room_ref + '/feishu-bridge'
+      const { value:{ bridge } } = await request(path,200,{ caller:applicant })
+      assert.equal(bridge.chat_id,'oc_demo1')
+      assert.equal(bridge.sync_status,'drifted_paused')
+      assert.equal(bridge.push_paused,true)
+      assert.equal(bridge.last_error,'member_read_failed: Feishu HTTP 400 (code=99991672): Access denied')
+      const { rows:[stored] } = await db.admin.query(
+        'SELECT chat_id,expected_members FROM pcx.feishu_group_bridge WHERE tenant_id=$1 AND room_id=$2',
+        ['t_alpha',value.room_ref])
+      assert.equal(stored.chat_id,'oc_demo1')
+      expected = stored.expected_members
+      await request(path + '/outbound',409,{ caller:applicant, body:{ message_kind:'notice', text:'hello' } })
+      const retry = async () => (await request(path + '/retry',200,{ caller:employee('lead'), body:{} })).value
+      const paused = await retry()
+      assert.equal(creates,1)
+      assert.equal(paused.chat_id,bridge.chat_id)
+      assert.equal(paused.sync_status,'drifted_paused')
+      membersFail = false
+      const synced = await retry()
+      assert.equal(creates,1)
+      assert.equal(synced.chat_id,bridge.chat_id)
+      assert.equal(synced.sync_status,'synced')
+      assert.equal(synced.push_paused,false)
+      assert.equal(synced.last_error,null)
+    })
 
     test('R3 failed creation preserves the room, retry syncs and drift blocks delivery', async () => {
       adapters.feishu.failNextCreateChat('offline')

@@ -40,18 +40,36 @@ export function createMockFeishuBridge() {
   }
 }
 
-export function createLiveFeishuBridge() {
+export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch } = {}) {
   const base = process.env.FEISHU_API_BASE || 'https://open.feishu.cn'
+  const isOpenId = id => typeof id === 'string' && /^ou_[A-Za-z0-9_-]+$/.test(id)
+  const tokens = new Set()
   async function api(path, body, bearer) {
-    const response = await fetch(base + '/open-apis/' + path, {
+    const response = await fetchImpl(base + '/open-apis/' + path, {
       method: body ? 'POST' : 'GET', signal: AbortSignal.timeout(10000), redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(bearer && { Authorization: 'Bearer ' + bearer }) },
       body: JSON.stringify(body)
     })
-    // Avoid persisting an upstream error page (which can echo request data).
-    if (!response.ok) throw new Error('Feishu HTTP error ' + response.status)
-    const result = await response.json().catch(() => { throw new Error('Invalid Feishu response') })
-    if (result.code !== 0) throw new Error('Feishu API error ' + (Number(result.code) || response.status))
+    const text = await response.text()
+    let result
+    try { result = JSON.parse(text) } catch {
+      if (response.ok) throw new Error('Invalid Feishu response')
+    }
+    if (typeof result?.tenant_access_token === 'string' && result.tenant_access_token)
+      tokens.add(result.tenant_access_token)
+    const code = result?.code
+    const hasCode = Number.isSafeInteger(code) || (typeof code === 'string' && /^-?\d+$/.test(code))
+    if (response.ok && !hasCode) throw new Error('Invalid Feishu response')
+    if (!response.ok || code !== 0) {
+      // Never persist raw error pages or echoed credentials.
+      let msg = typeof result?.msg === 'string' ? result.msg : ''
+      const secrets = [bearer,process.env.FEISHU_APP_SECRET,...tokens].filter(Boolean)
+      for (const value of secrets.sort((a,b) => b.length - a.length)) msg = msg.replaceAll(value,'[redacted]')
+      if (/authorization|app_secret|tenant_access_token/i.test(msg)) msg = '[redacted]'
+      msg = msg.replaceAll('\0','').slice(0,200).toWellFormed()
+      const reason = hasCode ? ' (code=' + code + ')' : ''
+      throw new Error('Feishu HTTP ' + response.status + reason + (msg ? ': ' + msg : ''))
+    }
     return result
   }
   async function im(path, body) {
@@ -64,8 +82,12 @@ export function createLiveFeishuBridge() {
   const membersPath = id => 'chats/' + encodeURIComponent(id) + '/members?member_id_type=open_id'
   return {
     async createChat({ name, owner_id, members, group_scope }) {
-      const { chat_id } = await im('chats?user_id_type=open_id',{ name, owner_id,
-        external: group_scope === 'external_customer', user_id_list: members.filter(m => m !== owner_id) })
+      const owner = isOpenId(owner_id) ? owner_id : process.env.FEISHU_OWNER_OPEN_ID
+      const users = members.filter(id => isOpenId(id) && id !== owner)
+      const body = { name, external: group_scope === 'external_customer' }
+      if (isOpenId(owner)) body.owner_id = owner
+      if (users.length) body.user_id_list = users
+      const { chat_id } = await im('chats?user_id_type=open_id',body)
       return { chat_id }
     },
     addMembers: (id, members) => im(membersPath(id),{ id_list: members }),
@@ -95,17 +117,25 @@ export function groupScope(scope = 'internal') {
 export async function syncBridge(client, feishu, room, members, scope, existing, repair = true) {
   const { tenant_id, room_id, owner_id, business_no } = room
   const expected = sorted([owner_id,...members])
-  let chat = existing?.chat_id, observed = [], error = null, status = 'failed'
-  try {
-    if (!chat) {
+  let chat = existing?.chat_id ?? null, observed = [], error = null, status = 'failed'
+  if (!chat) {
+    try {
       const created = await feishu.createChat({ name: business_no, owner_id, members: expected, group_scope: scope })
       if (!field(created.chat_id)) throw new Error('Missing Feishu chat ID')
       chat = created.chat_id
+    } catch (err) {
+      return persist('failed',String(err.message || err))
     }
+    await persist('unsynced',null)
+  }
+  let failure = 'member_read_failed'
+  try {
     observed = sorted(await feishu.listMembers(chat))
     const missing = expected.filter(m => !observed.includes(m))
     if (repair && missing.length && observed.every(m => expected.includes(m))) {
+      failure = 'member_add_failed'
       await feishu.addMembers(chat,missing)
+      failure = 'member_read_failed'
       observed = sorted(await feishu.listMembers(chat))
     }
     if (observed.some(m => !expected.includes(m))) {
@@ -114,19 +144,23 @@ export async function syncBridge(client, feishu, room, members, scope, existing,
     } else if (observed.length !== expected.length) error = 'missing_members'
     else status = 'synced'
   } catch (err) {
-    error = String(err.message || err)
-    chat = existing?.chat_id ?? null
+    status = 'drifted_paused'
+    error = failure + ': ' + String(err.message || err)
   }
-  const { rows: [bridge] } = await client.query(`INSERT INTO pcx.feishu_group_bridge
-    (bridge_id,tenant_id,room_id,owner_person_id,group_scope,chat_id,expected_members,observed_members,
-      sync_status,push_paused,last_error)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-    ON CONFLICT (tenant_id,room_id) DO UPDATE SET group_scope=excluded.group_scope,chat_id=excluded.chat_id,
-      expected_members=excluded.expected_members,observed_members=excluded.observed_members,
-      sync_status=excluded.sync_status,push_paused=excluded.push_paused,last_error=excluded.last_error,
-      updated_at=clock_timestamp() RETURNING *`, [randomUUID(),tenant_id,room_id,owner_id,scope,chat,
-    JSON.stringify(expected),JSON.stringify(observed),status,status !== 'synced',error])
-  return bridge
+  return persist(status,error)
+
+  async function persist(status,error) {
+    const { rows: [bridge] } = await client.query(`INSERT INTO pcx.feishu_group_bridge
+      (bridge_id,tenant_id,room_id,owner_person_id,group_scope,chat_id,expected_members,observed_members,
+        sync_status,push_paused,last_error)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      ON CONFLICT (tenant_id,room_id) DO UPDATE SET group_scope=excluded.group_scope,chat_id=excluded.chat_id,
+        expected_members=excluded.expected_members,observed_members=excluded.observed_members,
+        sync_status=excluded.sync_status,push_paused=excluded.push_paused,last_error=excluded.last_error,
+        updated_at=clock_timestamp() RETURNING *`, [randomUUID(),tenant_id,room_id,owner_id,scope,chat,
+      JSON.stringify(expected),JSON.stringify(observed),status,status !== 'synced',error])
+    return bridge
+  }
 }
 
 const sensitive = /^(?:cost_fen|cost|margin|margin_rate|gross_margin|internal_margin|profit|oa_instance|oa_instance_ref|internal_cost)$/i
