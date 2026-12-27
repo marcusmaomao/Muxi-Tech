@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost','007_r2_room_collab'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -223,4 +223,34 @@ test('S5 repeat migration, tenant boundaries, receipt and cost constraints', asy
   for (const change of ["state='VERIFIED'",'write_locked=false'])
     await assert.rejects(db.tx('t_alpha',c => c.query('UPDATE pcx.action_receipt_meta SET ' + change),'job'),{ code: '23514' })
   await assert.rejects(db.tx('t_alpha',c => c.query('UPDATE pcx.action_receipt_meta SET revision=2'),'app'),{ code: '42501' })
+})
+
+test('R2 migration replays with forced tenant isolation and employee-only answer writes', async () => {
+  await db.admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='007_r2_room_collab'")
+  await migrate(db.admin)
+  await migrate(db.admin)
+  const tables = ['room_message','human_question']
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`, [tables])).rowCount, 2)
+  for (const t of tenants) {
+    await db.tx(t, c => c.query("INSERT INTO pcx.person VALUES ($1,'r2','local','r2')", [t]))
+    await db.tx(t, c => c.query("INSERT INTO pcx.room VALUES ($1,'r2','r2','r2')", [t]), 'app')
+    await db.tx(t, async c => {
+      await c.query(`INSERT INTO pcx.room_message(tenant_id,message_id,room_id,kind,sender_type,sender_ref,body)
+        VALUES ($1,'m','r2','discussion','agent','a','hello')`, [t])
+      await c.query(`INSERT INTO pcx.human_question
+        (tenant_id,question_id,room_id,asked_by_type,asked_by_ref,target_person_id,prompt)
+        VALUES ($1,'q','r2','agent','a','r2','ok?')`, [t])
+    }, 'job')
+  }
+  for (const t of tenants) {
+    for (const role of ['app','job','audit']) await db.tx(t, async c => {
+      for (const table of tables)
+        assert.deepEqual((await c.query('SELECT tenant_id FROM pcx.' + table)).rows, [{ tenant_id: t }])
+      await c.query("SELECT set_config('app.tenant_id',$1,true)", [tenants.find(other => other !== t)])
+      for (const table of tables) assert.equal((await c.query('SELECT 1 FROM pcx.' + table)).rowCount, 0)
+    }, role)
+    await assert.rejects(db.tx(t, c => c.query("UPDATE pcx.human_question SET status='expired'"), 'job'),
+      { code: '42501' })
+  }
 })

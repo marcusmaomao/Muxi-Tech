@@ -10,6 +10,7 @@ import { idempotent } from './idempotency.mjs'
 import { getOperation, getDiff, requireDirectoryRole, write } from './directory.mjs'
 import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
+import { postMessage, listMessages, askQuestion, answerQuestion, needsYou } from './collab.mjs'
 import { dispatchOrder, handoff, getTask } from './tasks.mjs'
 import { quote, enqueueEvent, rejectSignature, runApprovalWorker } from './quotes.mjs'
 import { registerQuote, reconcile, readReceipt, notify, auditTrace, checkTraceAccess, addCost, listCosts } from './actions.mjs'
@@ -37,6 +38,12 @@ internal('POST',/^\/v1\/internal\/cases\/([^/]+)\/versions\/([^/]+)\/notificatio
 internal('GET',/^\/v1\/internal\/cost-ledger$/,'listCosts')
 internal('POST',/^\/v1\/internal\/cost-ledger$/,'addCost')
 
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/messages$/,'postMessage')
+internal('GET',/^\/v1\/internal\/rooms\/([^/]+)\/messages$/,'listMessages')
+internal('POST',/^\/v1\/internal\/rooms\/([^/]+)\/questions$/,'askQuestion')
+internal('POST',/^\/v1\/internal\/questions\/([^/]+)\/answer$/,'answerQuestion',[{ employee: [] }])
+internal('GET',/^\/v1\/internal\/inbox\/needs-you$/,'needsYou',[{ employee: [] }])
+
 function timestamp(s) {
   return validDay(s.slice(0, 10)) &&
     /^T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(s.slice(10)) &&
@@ -55,7 +62,7 @@ async function input(req, op) {
   }
   if (!size) {
     if (op.operationId === 'notify') return {}
-    if (op.requestBody || op.operationId === 'addCost') fail(422, 'missing_body')
+    if (op.requestBody || (op.internal && req.method === 'POST')) fail(422, 'missing_body')
     return
   }
   let body
@@ -150,6 +157,11 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
+    if (ctx.route === 'postMessage') return postMessage(client,ctx)
+    if (ctx.route === 'listMessages') return listMessages(client,ctx,new URL(req.url,'http://localhost').searchParams)
+    if (ctx.route === 'askQuestion') return askQuestion(client,ctx)
+    if (ctx.route === 'answerQuestion') return answerQuestion(client,ctx)
+    if (ctx.route === 'needsYou') return needsYou(client,ctx)
     if (ctx.route === 'readReceipt') return readReceipt(client,ctx)
     if (ctx.route === 'reconcile') return idempotent(client,ctx,() => reconcile(client,ctx,adapters.ledger))
     if (ctx.route === 'notify') return idempotent(client,ctx,() => notify(client,ctx,adapters.ledger))

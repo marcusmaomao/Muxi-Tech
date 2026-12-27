@@ -396,6 +396,101 @@ describe('private quote rooms', () => {
         "INSERT INTO pcx.agent_binding VALUES ('t_alpha',$1,'tech',$1)", [id]))
     })
 
+    const timeline = id => '/v1/internal/rooms/' + id + '/messages'
+    const counts = async () => (await db.admin.query(`SELECT
+      (SELECT count(*) FROM pcx.task) AS tasks,(SELECT count(*) FROM pcx.vote) AS votes`)).rows[0]
+
+    test('R2 discussion is inert, ordered, threaded and deduplicated within a room', async () => {
+      const { value, decide } = await ready('Q-chat')
+      const path = timeline(value.room_ref)
+      const before = await counts()
+      const body = { body: '@tech 同意 / 可以 / 批了 / 帮我执行 @a.b-c @tech', client_msg_id: 'm',
+        mentions: ['lead','lead','tech'], source_channel: 'feishu_internal', meta: { n: 1 } }
+      const root = (await request(path, 201, { caller: applicant, body })).value
+      assert.deepEqual(root.mentions, ['lead','tech','a.b-c'])
+      assert.equal(root.kind, 'discussion')
+      assert.deepEqual((await request(path, 200, { caller: applicant, body: { ...body, body: 'retry' } })).value, root)
+      const reply = (await request(path, 201, { caller: a,
+        body: { kind: 'approval', body: 'ok', thread_root_id: root.message_id } })).value
+      assert.equal(reply.sender_type, 'agent')
+      assert.deepEqual((await read(path)).value, { room_id: value.room_ref, messages: [root,reply] })
+      for (const filter of ['kind=approval','thread_root_id=' + root.message_id])
+        assert.deepEqual((await read(path + '?' + filter)).value.messages, [reply])
+      assert.deepEqual(await counts(), before)
+      for (const extra of [{ body: ' ' },{ mentions: [''] },{ kind: 'other' },{ source_channel: 'other' },
+        { meta: [] },{ client_msg_id: '' },{ thread_root_id: 'missing' }])
+        await request(path, 422, { caller: a, body: { body: 'hi', ...extra } })
+      for (const [caller,status] of [[outsider,403],[worker,403],[beta,404]]) {
+        await request(path, status, { caller })
+        await request(path, status, { caller, body })
+        await request(path.replace('/messages','/questions'), status,
+          { caller, body: { target_person_id: 'lead', prompt: 'ok?' } })
+      }
+      await decide('assistant','revoke')
+      await request(path, 403, { caller: a })
+      await db.tx('t_alpha', c => c.query('UPDATE pcx.room SET closed_at=now() WHERE room_id=$1',
+        [value.room_ref]), 'app')
+      await request(path, 409, { caller: applicant, body: { body: 'closed' } })
+    })
+
+    test('R2 questions reach only the target inbox and answers never cast votes', async () => {
+      const { value } = await ready('Q-ask')
+      const path = timeline(value.room_ref), ask = path.replace('/messages','/questions')
+      const inbox = '/v1/internal/inbox/needs-you', lead = employee('lead')
+      const pending = await propose('Q-invite')
+      await pending.confirm(selected)
+      const body = { target_person_id: 'lead', prompt: 'ok?', options: ['yes','no'] }
+      for (const extra of [{ target_person_id: 'U99' },{ task_id: 'missing' },{ options: [''] },{ prompt: ' ' }])
+        await request(ask, 422, { caller: a, body: { ...body,...extra } })
+      const q = (await request(ask, 201, { caller: a, body })).value
+      assert.equal(q.status, 'open')
+      const [notice] = (await read(path)).value.messages
+      assert.equal(notice.message_id, q.message_id)
+      assert.deepEqual(notice.mentions, ['lead'])
+      assert.deepEqual(notice.meta, { question_id: q.question_id, task_id: null })
+      await request(ask, 201, { caller: applicant, body: { ...body,target_person_id: 'tech' } })
+      await request(inbox, 403, { caller: a })
+      const items = (await read(inbox,lead)).value
+      assert.equal(items.person_id, 'lead')
+      assert.deepEqual(items.open_questions.map(r => r.question_id), [q.question_id])
+      assert.ok(items.pending_seat_consents.every(s => s.owner_id === 'lead'))
+      assert.ok(items.pending_seat_consents.some(s => s.seat_id === pending.seats.lead))
+      await db.tx('t_beta', c => c.query("INSERT INTO pcx.person VALUES ('t_beta','lead','local','lead')"))
+      const otherLead = employee('lead','t_beta')
+      assert.deepEqual((await read(inbox,otherLead)).value, {
+        person_id: 'lead', open_questions: [], pending_seat_consents: []
+      })
+      const answer = '/v1/internal/questions/' + q.question_id + '/answer'
+      const reply = { answer_text: '同意' }
+      for (const [caller,status] of [[a,403],[applicant,403],[otherLead,404]])
+        await request(answer, status, { caller, body: reply })
+      await request(answer, 422, { caller: lead, body: { answer_text: ' ' } })
+      const before = await counts()
+      const result = (await request(answer, 200, { caller: lead, body: reply })).value
+      assert.equal(result.status, 'answered')
+      assert.equal(result.answered_by_person_id, 'lead')
+      await request(answer, 409, { caller: lead, body: reply })
+      assert.deepEqual((await read(inbox,lead)).value.open_questions, [])
+      const message = (await read(path)).value.messages.at(-1)
+      assert.deepEqual(message.meta, { question_id: q.question_id, answer: true })
+      assert.equal(message.sender_ref, 'lead')
+      assert.deepEqual(await counts(), before)
+    })
+
+    test('R2 work order and handoff replays each leave one system receipt', async () => {
+      const { path, options, value } = await ready('Q-receipt')
+      const order = { ...options, key: 'wo' }
+      const id = (await request(path, 202, order)).value.resource_ref
+      await request(path, 202, order)
+      const url = '/v1/tasks/' + id
+      const hand = { caller: a, key: 'ho', etag: (await read(url)).tag, body: transfer() }
+      for (let i = 0; i < 2; i++) await request(url + '/handoff', 202, hand)
+      const { messages } = (await read(timeline(value.room_ref))).value
+      assert.deepEqual(messages.map(m => m.client_msg_id), ['receipt:work-order:wo','receipt:handoff:' + id + ':1:ho'])
+      assert.deepEqual(messages[0].mentions, ['assistant'])
+      assert.ok(messages.every(m => m.kind === 'receipt' && m.sender_type === 'system' && m.sender_ref === 'system'))
+    })
+
     test('discussion cannot dispatch, closed schemas, authorization, graph and concurrency limits', async () => {
       const { path, options, value, decide } = await ready('Q-orders')
       const count = async () => (await db.tx('t_alpha', client => client.query(
@@ -515,7 +610,7 @@ describe('private quote rooms', () => {
     })
 
     test('four distinct unsourced submissions require human handling and expired leases cannot write', async () => {
-      const { path, options } = await ready('Q-manual')
+      const { path, options, value } = await ready('Q-manual')
       const url = '/v1/tasks/' + (await request(path, 202, options)).value.resource_ref
       for (let i = 1; i <= 4; i++) {
         const opts = { caller: a, key: 'f' + i, etag: (await read(url)).tag, body: transfer('B',1,['unverified']) }
@@ -524,6 +619,9 @@ describe('private quote rooms', () => {
         assert.equal(op.status, i === 4 ? 'manual' : 'failed')
         assert.deepEqual((await read(op.read_path)).value, op)
       }
+      const receipts = (await read(timeline(value.room_ref) + '?kind=receipt')).value.messages
+      assert.equal(receipts.length, 2)
+      assert.equal(receipts[1].meta.status, 'manual')
       const manual = await read(url)
       assert.equal(manual.value.state, 'manual')
       await request(url + '/handoff', 409, { caller: a, etag: manual.tag, body: transfer() })
