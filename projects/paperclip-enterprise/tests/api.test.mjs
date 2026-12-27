@@ -39,6 +39,14 @@ before(async () => {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   base = 'http://127.0.0.1:' + server.address().port
+  // R9 and R10 fixtures define custom workflow steps independently of industry templates.
+  for (const [caller,codes] of [
+    [owner,['prepare','collect','review','archive','read','draft','confirm','release','finish','bypass',
+      'publish','dispatch','transfer','intake','read_only','docs.lookup','first_review','review_outbound']],
+    [beta,['different']]
+  ]) for (const skill_code of codes) await request(skills,201,{ caller,body:{
+    skill_code,name:skill_code,max_data_level:'L3_CONFIDENTIAL',default_checkpoint_level:'G0_AUTO'
+  } })
 })
 
 after(async () => {
@@ -1849,6 +1857,7 @@ test('R8 MCP exact tools, simulated health, secret refusal and enforced outbound
 })
 
 const workflows = '/v1/internal/workflows', workflowRuns = '/v1/internal/workflow-runs'
+const skills = '/v1/internal/skills'
 const templates = '/v1/internal/workflow-templates', readiness = '/v1/internal/onboarding/readiness'
 const step = (name,checkpoint_tier = 'G0_AUTO') => ({ node_key:name,title:name,skill_key:name,
   assigned_role:'sales',max_data_level:'L3_CONFIDENTIAL',checkpoint_tier })
@@ -2022,6 +2031,7 @@ test('R9 approval resumes once, preserving the original requester across G1 and 
   assert.equal(run.node_runs.length,2)
   const visible = await readRun(run.run_id)
   assert.ok(visible.node_runs.every(n => !Object.hasOwn(n,'output_preview')))
+  assert.ok(visible.node_runs.every(n => !Object.hasOwn(n,'input_redacted_json') && !Object.hasOwn(n,'output_redacted_json')))
   assert.doesNotMatch(JSON.stringify((await request(workflowRuns,200,{ caller:outsider })).value),/跟进材料/)
   assert.match(JSON.stringify(run.node_runs[1].output_preview),/跟进材料/)
   const light = run.node_runs[1].checkpoint_id
@@ -2396,4 +2406,288 @@ test('R10 caller and workflow tiers cannot undercut the rule, and resumed G2 kee
   await govern({ ...boundary,scope_type:'room',scope_ref:room_id })
   assert.equal((await run()).value.status,'blocked')
   assert.deepEqual((await ledger(filters)).map(row => row.action_taken),['blocked','redacted'])
+})
+
+test('R11 applying any template seeds all built-in skills once for this tenant', async () => {
+  const { value:{ templates:catalog } } = await r10(templates)
+  const codes = ['skill.quote_collect','skill.finance_review','skill.customer_intent','skill.dc_power_audit',
+    'skill.outbound_notify',...catalog.flatMap(t => t.nodes.map(n => n.skill_key))]
+  const key = 'sales_quote_approval', path = templates + '/' + key + '/apply'
+  const exists = (await r10(workflows)).value.workflows.some(w => w.workflow_key === key)
+  const { value:first } = await r10(path,exists ? 200 : 201,{})
+  const list = async () => (await r10(skills + '?status=active')).value.skills
+  const before = await list()
+  for (const code of codes)
+    assert.equal(before.filter(s => s.skill_code === code && s.status === 'active').length,1,code)
+  const { value:again } = await r10(path,200,{})
+  assert.equal(again.workflow.version_no,first.workflow.version_no)
+  assert.deepEqual(await list(),before)
+  const { value:{ versions } } = await r10(workflows + '/' + first.workflow.workflow_id + '/versions')
+  assert.equal(versions.at(-1).version_no,1)
+  assert.deepEqual(versions.at(-1).nodes_snapshot_json.map(n => n.skill_key),['quote_collect','quote_margin_check','finance_review'])
+})
+
+async function executionFixture(name,monthly_budget_fen = 0) {
+  const { value:skill } = await r10(skills,201,{ skill_code:'skill.' + name,name,category:name,
+    allowed_connector_types:['mcp'],allowed_tools:['r11.read','r11.skill_only'],
+    max_data_level:'L3_CONFIDENTIAL',default_checkpoint_level:'G0_AUTO' })
+  const { value:connector } = await r10('/v1/internal/connectors',201,{
+    connector_type:'mcp',connector_key:name,display_name:name,
+    config_safe:{ allowed_tools:['r11.read','r11.connector_only'],max_data_level:'L3_CONFIDENTIAL' }
+  })
+  const { value:agent } = await r10('/v1/internal/agents',201,{ agent_key:name,display_name:name,
+    role_title:'分析师',adapter_type:'mock_cli',monthly_budget_fen })
+  assert.equal(agent.spent_month_fen,0)
+  const node = { ...step(name),skill_key:undefined,skill_code:skill.skill_code,
+    agent_id:agent.agent_id,connector_id:connector.connector_id,tool_name:'r11.read',estimated_cost_fen:75 }
+  const spent = async () => (await r10('/v1/internal/agents')).value.agents.find(a => a.agent_id === agent.agent_id).spent_month_fen
+  return { skill,node,spent }
+}
+
+test('R11 skill management is tenant-scoped and tools require both allowlists and a matching channel', async () => {
+  const { skill,node } = await executionFixture('r11_binding')
+  const path = skills + '/' + skill.skill_code
+  const patch = (body,status = 200,caller = tenantAdmin) => request(path,status,{ method:'PATCH',caller,body })
+  await r10(skills,403,undefined,outsider)
+  await r10(skills,403,{ skill_code:'excluded',name:'No access' },outsider)
+  await patch({ status:'disabled' },403,outsider)
+  await patch({ status:'disabled' },404,beta)
+  await r10(skills + '?tenant_id=t_alpha',404,undefined,beta)
+  await r10(skills,404,{ tenant_id:'t_alpha',skill_code:'excluded',name:'Foreign' },beta)
+  assert.ok(!(await r10(skills,200,undefined,beta)).value.skills.some(s => s.id === skill.id))
+  assert.deepEqual((await r10(skills + '?category=r11_binding&status=active')).value.skills,[skill])
+  const create = (change,status) => r10(workflows,status,flow('r11_binding',[{ ...node,...change }]))
+  for (const skill_code of ['missing.skill','different']) { // "different" belongs to the other tenant.
+    const { value } = await create({ skill_code },422)
+    assert.equal(value.error,'SKILL_NOT_REGISTERED')
+  }
+  assert.equal((await patch({ status:'disabled' })).value.id,skill.id)
+  assert.deepEqual((await r10(skills + '?category=r11_binding&status=active')).value.skills,[])
+  assert.equal((await create({},422)).value.error,'SKILL_NOT_REGISTERED')
+  await patch({ status:'active' })
+  const { value:channel } = await r10('/v1/internal/connectors',201,{
+    connector_type:'oa',connector_key:'r11_other_type',display_name:'OA',config_safe:{ allowed_tools:['r11.read'] }
+  })
+  for (const change of [{ tool_name:'r11.skill_only' },{ tool_name:'r11.connector_only' },{ connector_id:channel.connector_id }])
+    assert.equal((await create(change,403)).value.error,'TOOL_NOT_BOUND_TO_SKILL')
+  const { value:w } = await create({},201)
+  assert.equal(w.nodes[0].skill_key,skill.skill_code)
+  const url = workflows + '/' + w.workflow_id
+  for (const [change,status,code] of [
+    [{ skill_code:undefined,skill_key:'unregistered' },422,'SKILL_NOT_REGISTERED'],
+    [{ tool_name:'r11.connector_only' },403,'TOOL_NOT_BOUND_TO_SKILL']
+  ]) {
+    const { value } = await request(url,status,{ method:'PATCH',caller:tenantAdmin,body:{ nodes:[{ ...node,...change }] } })
+    assert.equal(value.error,code)
+  }
+  assert.deepEqual((await r10(url)).value.nodes,w.nodes)
+  assert.equal((await r10(url + '/versions')).value.versions.length,1)
+})
+
+test('R11 controlled execution persists sanitized I/O, charges once and enforces the output boundary', async t => {
+  const { node,spent } = await executionFixture('r11_execute')
+  await registerAutoSteps([node])
+  const { value:w } = await r10(workflows,201,flow('r11_execute',[node]))
+  const run = input_payload => r10(workflows + '/' + w.workflow_id + '/runs',201,{ input_payload })
+  const dispatch = t.mock.method(channels.get('mcp'),'dispatch')
+  const { value:first } = await run({ amount_x:120000,note:'底价 98000',verified:true })
+  assert.equal(first.status,'completed')
+  const [log] = first.node_runs
+  assert.equal(log.execution_mode,'controlled_mock')
+  for (const field of ['agent_id','skill_code','connector_id','tool_name']) assert.equal(log[field],node[field])
+  assert.equal(log.input_redacted_json.verified,true)
+  assert.match(log.input_redacted_json.amount_x,/已脱敏:L3/)
+  assert.equal(log.output_redacted_json.processed,true)
+  assert.equal(log.output_redacted_json.result.verified,true)
+  assert.equal(log.boundary_action,'redact')
+  assert.equal(log.cost_fen_delta,75)
+  assert.ok(Number.isInteger(log.duration_ms) && log.duration_ms >= 1)
+  assert.equal(await spent(),75)
+  const audit = await auditR7(log.node_run_id)
+  assert.ok(audit.some(a => a.operation === 'runWorkflowNode' && JSON.parse(a.evidence_ref).receipt_id))
+  const events = async () => (await ledger({ channel_type:'mcp' })).filter(e => e.connector_id === node.connector_id)
+  assert.ok((await events()).some(e => e.action_taken === 'redacted' && e.detected_level === 'L3_CONFIDENTIAL'))
+  const stored = await db.tx('t_alpha',c => c.query(`SELECT r.input_payload,n.input_redacted_json,n.output_redacted_json
+    FROM pcx.workflow_run r JOIN pcx.workflow_node_run n USING (tenant_id,run_id) WHERE r.run_id=$1`,[first.run_id]),'app')
+  assert.deepEqual(stored.rows[0].input_redacted_json,log.input_redacted_json)
+  assert.deepEqual(stored.rows[0].output_redacted_json,log.output_redacted_json)
+  assert.doesNotMatch(JSON.stringify([stored.rows,first,audit,await events()]),/\b(?:120000|98000)\b|底价/)
+
+  // The executor adds this field. A pre-check alone would let the next execution succeed.
+  const { value:tag } = await r10(classifications,201,{ field_pattern:'processed',data_level:'L4_SECRET_ISOLATED' })
+  t.after(() => request(classifications + '/' + tag.classification_id,200,{ method:'DELETE',caller:tenantAdmin }))
+  const { value:blocked } = await run({ verified:true })
+  assert.equal(blocked.status,'blocked')
+  assert.equal(blocked.node_runs[0].boundary_action,'block')
+  assert.equal(blocked.node_runs[0].cost_fen_delta,0)
+  assert.ok((await events()).some(e => e.action_taken === 'blocked' && e.detected_level === 'L4_SECRET_ISOLATED'))
+  assert.equal(await spent(),75)
+  assert.equal(dispatch.mock.callCount(),0)
+})
+
+test('R11 masking the generated result removes it from downstream input and historical previews', async t => {
+  const { node } = await executionFixture('r11_projection')
+  const nodes = [node,{ ...node,node_key:'r11_next' }]
+  await registerAutoSteps(nodes)
+  const { value:w } = await r10(workflows,201,flow('r11_projection',nodes))
+  const { value:tag } = await r10(classifications,201,{ field_pattern:'result',data_level:'L3_CONFIDENTIAL' })
+  t.after(() => request(classifications + '/' + tag.classification_id,200,{ method:'DELETE',caller:tenantAdmin }))
+  const { value:run } = await r10(workflows + '/' + w.workflow_id + '/runs',201,{ input_payload:{ verified:true } })
+  assert.equal(run.status,'completed')
+  const [first,next] = run.node_runs
+  assert.equal(first.boundary_action,'redact')
+  assert.equal(first.output_redacted_json.result,'[已脱敏:L3]')
+  assert.deepEqual(first.output_preview,{})
+  assert.deepEqual(next.input_redacted_json,{})
+  assert.equal(next.data_level_detected,'L3_CONFIDENTIAL')
+})
+
+test('R11 monthly limit pauses before execution, and one G1 override authorizes exactly one node run', async t => {
+  const { node,spent } = await executionFixture('r11_budget',100)
+  const nodes = [{ ...node,estimated_cost_fen:100 },{ ...node,node_key:'r11_extra',estimated_cost_fen:35 }]
+  await registerAutoSteps(nodes)
+  const { value:w } = await r10(workflows,201,flow('r11_budget',nodes))
+  const dispatch = t.mock.method(channels.get('mcp'),'dispatch')
+  const run = async () => (await r10(workflows + '/' + w.workflow_id + '/runs',201,{})).value
+  const first = await run()
+  assert.equal(first.status,'paused_budget')
+  assert.equal(first.completed_at,null)
+  assert.deepEqual(first.node_runs.map(n => n.status),['succeeded','paused_budget'])
+  const paused = first.node_runs[1]
+  assert.equal(paused.error_code,'AGENT_BUDGET_EXCEEDED')
+  assert.equal(paused.cost_fen_delta,0)
+  assert.deepEqual(paused.output_redacted_json,{})
+  assert.equal(await spent(),100)
+  assert.equal(dispatch.mock.callCount(),0)
+  const advance = workflowRuns + '/' + first.run_id + '/advance'
+  const { value:waiting } = await r10(advance,200,{})
+  assert.equal(waiting.node_runs[1].checkpoint_id,paused.checkpoint_id)
+  assert.equal(waiting.status,'paused_budget')
+  const pending = (await r10(checkpoints + '?status=pending')).value.checkpoints
+    .filter(p => p.evidence_payload.node_run_id === paused.node_run_id)
+  assert.equal(pending.length,1)
+  assert.equal(pending[0].checkpoint_id,paused.checkpoint_id)
+  assert.equal(pending[0].risk_tier,'G1_LIGHT_CONFIRM')
+  assert.match(pending[0].reason_summary,/预算超额审批/)
+  for (const [field,value] of Object.entries({ agent_id:node.agent_id,monthly_budget_fen:100,spent_month_fen:100,
+    step_cost_fen:35,overage_fen:35,run_id:first.run_id,node_run_id:paused.node_run_id }))
+    assert.equal(pending[0].evidence_payload[field],value,field)
+  await decideStep(paused.checkpoint_id,beta,'approve',404)
+  await decideStep(paused.checkpoint_id,outsider,'approve',403)
+  assert.equal(await spent(),100)
+  assert.equal((await decideStep(paused.checkpoint_id,reviewer)).value.workflow_run.status,'completed')
+  await decideStep(paused.checkpoint_id,reviewer,'approve',409)
+  const { value:done } = await r10(advance,200,{})
+  assert.equal(done.status,'completed')
+  assert.deepEqual(done.node_runs.map(n => n.cost_fen_delta),[100,35])
+  assert.equal(done.node_runs[1].node_run_id,paused.node_run_id)
+  assert.equal(done.node_runs[1].status,'succeeded')
+  assert.equal(await spent(),135)
+  assert.equal((await auditR7(paused.node_run_id)).filter(a => a.operation === 'workflowBudgetOverride').length,1)
+  const second = await run()
+  assert.equal(second.status,'paused_budget')
+  assert.equal(second.node_runs.length,1)
+  assert.notEqual(second.node_runs[0].checkpoint_id,paused.checkpoint_id)
+  const rejected = await decideStep(second.node_runs[0].checkpoint_id,reviewer,'reject')
+  assert.equal(rejected.value.workflow_run.status,'rejected')
+  assert.equal((await readRun(second.run_id)).node_runs[0].status,'rejected')
+  assert.equal(await spent(),135)
+  assert.equal(dispatch.mock.callCount(),0)
+})
+
+test('R11 version history and manual advance are isolated, and in-flight approval executes only pinned steps', async () => {
+  const review = { ...step('r11_review','G1_LIGHT_CONFIRM'),skill_key:'review' }
+  const nodes = [review,{ ...step('r11_old'),skill_key:'read' }]
+  const revised = [review,{ ...step('r11_new'),skill_key:'read_only' },{ ...step('r11_added'),skill_key:'archive' }]
+  await registerAutoSteps([...nodes,...revised])
+  const { value:v1 } = await r10(workflows,201,flow('r11_versions',nodes))
+  const path = workflows + '/' + v1.workflow_id
+  const run = async () => (await r10(path + '/runs',201,{})).value
+  const first = await run()
+  assert.equal(v1.version_no,1)
+  assert.equal(first.workflow_version_no,1)
+  assert.equal(first.status,'waiting_checkpoint')
+  const advance = workflowRuns + '/' + first.run_id + '/advance'
+  for (const [caller,status] of [[outsider,403],[beta,404]]) {
+    await r10(path + '/versions',status,undefined,caller)
+    await r10(advance,status,{},caller)
+  }
+  const { value:v2 } = await request(path,200,{ method:'PATCH',caller:tenantAdmin,body:{ nodes:revised } })
+  assert.equal(v2.version_no,2)
+  assert.equal((await r10(path)).value.version_no,2)
+  assert.equal((await r10(workflows)).value.workflows.find(w => w.workflow_id === v1.workflow_id).version_no,2)
+  const { value:{ versions } } = await r10(path + '/versions')
+  assert.deepEqual(versions.map(v => v.version_no),[2,1])
+  assert.equal(first.workflow_version_id,versions[1].id)
+  for (const [index,definition] of [v2,v1].entries())
+    assert.deepEqual(versions[index].nodes_snapshot_json.map(n => n.node_id),definition.nodes.map(n => n.node_id))
+  const { value:waiting } = await r10(advance,200,{})
+  assert.equal(waiting.status,'waiting_checkpoint')
+  assert.equal(waiting.node_runs[0].checkpoint_id,first.node_runs[0].checkpoint_id)
+  const complete = async (started,definition) => {
+    const decision = await decideStep(started.node_runs[0].checkpoint_id,reviewer)
+    assert.equal(decision.value.workflow_run.status,'completed')
+    const { value:saved } = await r10(workflowRuns + '/' + started.run_id)
+    assert.equal(saved.workflow_version_no,definition.version_no)
+    assert.deepEqual(saved.node_runs.map(n => n.node_id),definition.nodes.map(n => n.node_id))
+    assert.deepEqual(saved.node_runs.map(n => n.skill_code),definition.nodes.map(n => n.skill_key))
+  }
+  await complete(first,v1)
+  const second = await run()
+  assert.equal(second.workflow_version_no,2)
+  assert.equal(second.workflow_version_id,versions[0].id)
+  await complete(second,v2)
+})
+
+for (const [name,initialBudget,tiers] of [
+  ['budget first',50,['G1_LIGHT_CONFIRM','G2_STRICT_SOD']],
+  ['budget reduced during review',100,['G2_STRICT_SOD','G1_LIGHT_CONFIRM']]
+]) test('R11 independent G2 review and budget approval both required · ' + name, async () => {
+  const key = 'r11_independent_' + initialBudget
+  const { node,spent } = await executionFixture(key,initialBudget)
+  const { value:w } = await r10(workflows,201,flow(key,[{ ...node,checkpoint_tier:'G2_STRICT_SOD' }]))
+  let { value:run } = await r10(workflows + '/' + w.workflow_id + '/runs',201,{})
+  const id = run.node_runs[0].node_run_id
+  if (initialBudget === 100) await request('/v1/internal/agents/' + node.agent_id,200,{
+    method:'PATCH',caller:tenantAdmin,body:{ monthly_budget_fen:50 }
+  })
+  for (const tier of tiers) {
+    const [held] = run.node_runs
+    assert.equal(held.node_run_id,id)
+    assert.equal(held.checkpoint_tier,tier)
+    assert.equal(held.cost_fen_delta,0)
+    assert.equal(await spent(),0)
+    if (tier === 'G2_STRICT_SOD')
+      assert.equal((await decideStep(held.checkpoint_id,tenantAdmin,'approve',403)).value.code,'SELF_APPROVAL_FORBIDDEN')
+    else assert.equal(run.status,'paused_budget')
+    await decideStep(held.checkpoint_id,reviewer)
+    run = await readRun(run.run_id)
+  }
+  assert.equal(run.status,'completed')
+  assert.equal(await spent(),75)
+})
+
+test('R11 manual advance executes a staged run from its snapshot and concurrent retries charge once', async () => {
+  const { node,spent } = await executionFixture('r11_advance',100)
+  await registerAutoSteps([node])
+  const { value:w } = await r10(workflows,201,flow('r11_advance',[node]))
+  const runId = randomUUID()
+  // Normal starts advance synchronously. Stage the state immediately after pinning
+  // to exercise recovery through the manual endpoint with a changed definition.
+  await db.tx('t_alpha',c => c.query(`INSERT INTO pcx.workflow_run
+      (tenant_id,run_id,workflow_id,status,started_by,workflow_version_id,workflow_version_no,nodes_snapshot_json)
+    SELECT tenant_id,$1,workflow_id,'running','reviewer',id,version_no,nodes_snapshot_json
+    FROM pcx.workflow_version WHERE workflow_id=$2 AND version_no=1`,[runId,w.workflow_id]),'app')
+  await request(workflows + '/' + w.workflow_id,200,{ caller:tenantAdmin,method:'PATCH',
+    body:{ nodes:[{ ...node,estimated_cost_fen:120 }] } })
+  const advance = () => r10(workflowRuns + '/' + runId + '/advance',200,{})
+  const [first,replay] = await Promise.all([advance(),advance()])
+  assert.deepEqual(first.value,replay.value)
+  assert.equal(first.value.workflow_version_no,1)
+  assert.equal(first.value.status,'completed')
+  assert.equal(first.value.node_runs[0].node_id,w.nodes[0].node_id)
+  assert.equal(first.value.node_runs[0].cost_fen_delta,75)
+  assert.equal(await spent(),75)
+  const { value:{ runs } } = await r10(workflowRuns + '?workflow_id=' + w.workflow_id)
+  assert.deepEqual(runs,[first.value])
 })

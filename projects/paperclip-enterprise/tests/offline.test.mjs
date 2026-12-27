@@ -367,7 +367,7 @@ test('R9 workflow assets use local resources and DOM text nodes only', async () 
   const root = new URL('../public/',import.meta.url)
   for (const file of await readdir(root,{ recursive:true,withFileTypes:true })) {
     if (file.isFile()) assert.doesNotMatch(await readFile(file.parentPath + '/' + file.name,'utf8'),
-      /innerHTML|https?:\/\/|(?:src\s*=|href\s*=|url\(|@import)\s*["']?\/\//i,file.name)
+      /innerHTML|outerHTML|https?:\/\/|(?:src\s*=|href\s*=|url\(|@import)\s*["']?\/\//i,file.name)
   }
 })
 
@@ -537,4 +537,69 @@ test('R10 OA links accept structured quote identifiers and reject contradictory 
     assert.equal(oa_ref.oa_version_no,2)
     assert.throws(() => oaLink({ oa_business_no:'Q-R10',oa_version_no:1,[key]:{ version_no:2 } }),{ status:400 })
   }
+})
+
+test('R11 node aliases, skill defaults and both tool allowlists govern bindings', async () => {
+  const { validateNodes } = await import('../src/workflows.mjs')
+  const { validateSkillBinding } = await import('../src/skills.mjs')
+  const skill = { skill_code:'skill.lookup',status:'active',allowed_tools:['docs.read','docs.list'],
+    allowed_connector_types:['mcp'],max_data_level:'L3_CONFIDENTIAL',default_checkpoint_level:'G1_LIGHT_CONFIRM' }
+  const registry = new Map([[skill.skill_code,skill]])
+  const input = { node_key:'lookup',title:'检索文档',agent_id:'reader',skill_code:skill.skill_code,
+    connector_id:'library',tool_name:'docs.read',estimated_cost_fen:0 }
+  const [node] = validateNodes([input],registry)
+  assert.equal(node.skill_key,skill.skill_code)
+  assert.equal(node.assigned_agent_id,input.agent_id)
+  assert.equal(node.max_data_level,skill.max_data_level)
+  assert.equal(node.checkpoint_tier,skill.default_checkpoint_level)
+  assert.equal(node.estimated_cost_fen,0)
+  for (const change of [{ estimated_cost_fen:-1 },{ estimated_cost_fen:1.25 },{ estimated_cost_fen:2 ** 53 },
+    { skill_key:'other' },{ assigned_agent_id:'other' }])
+    assert.throws(() => validateNodes([{ ...input,...change }],registry),{ status:400 })
+  const connector = { connector_type:'mcp',config_safe:{ allowed_tools:['docs.read','docs.write'] } }
+  validateSkillBinding(node,skill,connector)
+  for (const missing of [undefined,{ ...skill,status:'disabled' }])
+    assert.throws(() => validateSkillBinding(node,missing,connector),{ status:422,code:'SKILL_NOT_REGISTERED' })
+  for (const [tool_name,channel] of [['docs.write',connector],['docs.list',connector],
+    ['docs.read',{ ...connector,connector_type:'oa' }],['docs.read',{ ...connector,config_safe:{ allowed_tools:[] } }]])
+    assert.throws(() => validateSkillBinding({ ...node,tool_name },skill,channel),
+      { status:403,code:'TOOL_NOT_BOUND_TO_SKILL' })
+  validateSkillBinding(node,{ ...skill,allowed_connector_types:[] },{ connector_type:'oa',config_safe:{} })
+})
+
+test('R11 controlled mock execution is deterministic, uses pinned routing and never calls a connector', async t => {
+  const { executeControlledMock } = await import('../src/workflow_runs.mjs')
+  const dispatch = t.mock.method(channels.get('mcp'),'dispatch')
+  const node = { agent_id:'reader',skill_code:'skill.lookup',connector_id:'library',tool_name:'docs.read',
+    execution_mode:'live' }
+  const input = Object.freeze({ verified:true })
+  const result = executeControlledMock(node,input)
+  assert.ok(result.receipt_id)
+  assert.deepEqual(result,{ ...node,receipt_id:result.receipt_id,execution_mode:'controlled_mock',cost_fen_delta:100,
+    output:{ processed:true,result:input } })
+  assert.deepEqual(executeControlledMock(node,input),result)
+  for (const name of ['agent_id','skill_code','connector_id','tool_name'])
+    assert.notEqual(executeControlledMock({ ...node,[name]:'changed' },input).receipt_id,result.receipt_id)
+  assert.notEqual(executeControlledMock(node,{ verified:false }).receipt_id,result.receipt_id)
+  assert.equal(executeControlledMock({ ...node,estimated_cost_fen:0 },input).cost_fen_delta,0)
+  assert.equal(dispatch.mock.callCount(),0)
+})
+
+test('R11 the workflow boundary masks unknown input and inspects generated output independently', async () => {
+  const { executeControlledMock,previewNode } = await import('../src/workflow_runs.mjs')
+  const node = { skill_key:'review',max_data_level:'L3_CONFIDENTIAL' }
+  const input = previewNode(node,{ amount_x:120000,note:'底价 98000',ok:true },[])
+  assert.equal(input.boundary_decision,'redact')
+  assert.equal(input.data_level_detected,'L3_CONFIDENTIAL')
+  const { output } = executeControlledMock(node,input.output_preview)
+  const post = previewNode(node,output,[],input.data_level_detected)
+  assert.equal(post.output_preview.result.ok,true)
+  assert.doesNotMatch(JSON.stringify([input,output,post]),/120000|98000|底价/)
+  const blocked = previewNode(node,output,[],input.data_level_detected,{
+    classifications:[{ field_pattern:'processed',data_level:'L4_SECRET_ISOLATED' }]
+  })
+  assert.equal(blocked.boundary_decision,'block')
+  assert.equal(blocked.data_level_detected,'L4_SECRET_ISOLATED')
+  assert.equal(previewNode({ ...node,connector_level:'L2_INTERNAL' },output,[],input.data_level_detected)
+    .boundary_decision,'block')
 })

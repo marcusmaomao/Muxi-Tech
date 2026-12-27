@@ -623,6 +623,57 @@ test('PCX-S6 · enterprise workbench', async t => {
     assert.equal(await by(name).textContent(),'')
   }
 
+  await run('nav-workflows')
+  assert.ok(await by('skill-registry').isHidden())
+  await role('employee')
+  await run('workflow-select',200,rejectedFlow)
+  assert.match(await read('skill-list'),/skill\.quote_collect/)
+  await by('skill-form').locator('summary').click()
+  await fill('skill-code','skill.order_lookup')
+  await fill('skill-name','客户订单查询')
+  await fill('skill-category','客户服务')
+  await fill('skill-tools','order.lookup')
+  await fill('skill-connectors','mcp')
+  await run('skill-create',201)
+  const registered = by('skill-list').getByRole('row').filter({ hasText:'skill.order_lookup' })
+  assert.match(await registered.innerText(),/客户订单查询.*客户服务.*order\.lookup.*L2.*G1.*启用/s)
+
+  // Leave just enough budget for one step, then publish v2 while the v1 run is paused.
+  const session = await page.request.post(base + '/workbench/session',{
+    data:{ tenant_id:'t_alpha',kind:'employee',actor:'U01' } })
+  const headers = { Authorization:'Bearer ' + (await session.json()).bearer }
+  const workflowUrl = base + '/v1/internal/workflows/' + rejectedFlow
+  const current = await (await page.request.get(workflowUrl,{ headers })).json()
+  const agents = await (await page.request.get(base + '/v1/internal/agents',{ headers })).json()
+  const bot = agents.agents.find(a => a.agent_id === current.nodes[0].assigned_agent_id)
+  const budget = await page.request.patch(base + '/v1/internal/agents/' + bot.agent_id,
+    { headers,data:{ monthly_budget_fen:bot.spent_month_fen + 100 } })
+  assert.equal(budget.status(),200)
+  await run('workflow-run',201)
+  assert.match(await read('workflow-pipeline'),/已自动通过.*预算超额 G1 拦截/s)
+  const revision = await page.request.patch(workflowUrl,{ headers,data:{ description:'客户群跟进与意向复核' } })
+  assert.equal(revision.status(),200)
+  await run('nav-workflows')
+  assert.match(await read('workflow-template-external_customer_group_watch'),/v2/)
+  assert.equal(await read('workflow-version'),'v2')
+  const latest = by('workflow-history').locator('details').first()
+  assert.match(await latest.locator('summary').innerText(),/锁定 v1.*预算超额 G1 拦截/s)
+  await latest.locator('summary').click()
+  assert.match(await latest.innerText(),/controlled_mock.*客服跟单 Bot.*group_read.*钉钉客户群.*allow.*[1-9]\d* ms.*100 分.*脱敏输出/s)
+  assert.ok(await by('workflow-checkpoint').isVisible())
+  assert.ok(await by('workflow-run').isDisabled())
+  await shot('16-r11-workflow-execution-skills-budget.png',true)
+  await run('workflow-checkpoint')
+  const overage = by('checkpoint-list').locator('.checkpoint').filter({ hasText:'预算超额审批' })
+  assert.match(await overage.innerText(),/超出 100 分/)
+  await run(overage.getByRole('button',{ name:'通过' }))
+  await run('nav-workflows')
+  assert.match(await read('workflow-step-2'),/已人工通过/)
+  assert.match(await read('workflow-step-3'),/预算超额 G1 拦截/)
+  await role('U02')
+  assert.ok(await by('skill-registry').isHidden())
+  assert.equal(await by('skill-list').textContent(),'')
+
   assert.deepEqual(errors, [])
   for (const item of resources) {
     const index = negative.findIndex(([url,status]) => item[0] === url && item[1] === status)

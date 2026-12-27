@@ -233,7 +233,7 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
   .boundary-layout .studio-editor { padding:12px }
 }
 
-/* Workflow setup and latest simulated run */
+/* Workflow setup and controlled runs */
 .workflow-heading { margin:0 0 12px }
 #workflow-notice { max-width:100%; overflow-wrap:anywhere }
 #workflow-readiness { padding:12px 16px }
@@ -273,12 +273,35 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
 #workflow-pipeline [data-state=succeeded] > div:last-child { color:#14674b }
 #workflow-pipeline [data-state=waiting_checkpoint] { background:#fffbf1; border-color:#e5b159 }
 #workflow-pipeline [data-state=waiting_checkpoint] > div:last-child { color:#82470c }
+#workflow-pipeline [data-state=paused_budget] { border-color:#df9983; background:#fff8f4 }
+#workflow-pipeline [data-state=paused_budget] > div:last-child,.studio .row > .badge.blocked { color:#982c3d }
 #workflow-pipeline [data-state=rejected] > div:last-child,#workflow-pipeline [data-state=blocked] > div:last-child { color:#982c3d }
+#workflow-history details { padding:0; margin-top:8px; font-size:13px }
+#workflow-history details[open] { border-color:#9bbeb9 }
+#workflow-history summary { padding:13px 16px; cursor:pointer; font-weight:650; color:var(--teal) }
+#workflow-history summary .badge:first-child { margin-left:10px }
+#workflow-history time { float:right; font-weight:400; color:#546b7b; font-variant-numeric:tabular-nums }
+.workflow-log { border-top:1px solid var(--line); padding:12px 16px }
+.workflow-log .row,.workflow-log dd,.workflow-log pre { margin:0 }
+.workflow-log .grow { font-weight:650; min-width:120px }
+.workflow-log code,#skill-list code { color:#315d87; font-size:13px }
+.workflow-log dl { display:grid; grid-template-columns:repeat(3,minmax(0,2fr)) repeat(3,minmax(0,1fr)); gap:12px; margin:10px 0 }
+.workflow-log dt { font-size:12px; color:#546b7b }
+.workflow-log dd { font-variant-numeric:tabular-nums }
+.workflow-log pre:not(:empty) { padding:8px 12px; max-height:120px; font-size:12px; color:#435c6e }
+#skill-registry { border-top:1px solid var(--line); margin-top:20px }
+#skill-registry > .row { margin:16px 0 10px }
+#skill-registry h2 { margin:0 }
+#skill-form { padding:12px 16px; font-size:14px }
+#skill-list { scroll-padding-top:44px }
 @media(max-width:1000px) {
   #workflow-checks { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .workflow-log dl { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
 @media(max-width:720px) {
   #workflow-checks { grid-template-columns:repeat(2,minmax(0,1fr)) }
   #workflow-templates,#workflow-pipeline { grid-template-columns:minmax(0,1fr) }
   #workflow-pipeline li + li::before { content:"↓"; left:50%; top:-25px }
+  #workflow-history time { float:none; display:block; margin-top:6px }
+  .workflow-log dl { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }

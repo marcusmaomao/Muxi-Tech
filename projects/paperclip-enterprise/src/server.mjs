@@ -215,7 +215,7 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     if (body || req.method === 'DELETE') await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') await checkEmployee(client)
     if (ctx.route === 'onboardingReadiness') return onboardingReadiness(client,ctx)
-    if (op.workflow) return workflowRequest(client,{ ...ctx,resource:id ?? '' })
+    if (op.workflow) return workflowRequest(client,{ ...ctx,resource:id ?? '' },new URL(req.url,'http://localhost').searchParams)
     if (op.governance) return governanceRequest(client,ctx,new URL(req.url,'http://localhost').searchParams)
     if (op.studio) return studioRequest(client,{ ...ctx,resource:id ?? '' })
     if (op.prd) return prdRequest(op.prd,client,{ ...ctx,item },new URL(req.url,'http://localhost').searchParams)
@@ -269,7 +269,8 @@ export function createService(pool, secret, adapters = mockAdapters()) {
       const status = error.status || 503
       const code = error.status ? error.code : 'dependency_unavailable'
       const reason = error.status ? error.message : 'Database unavailable'
-      result = { status, body: { code, reason, trace_id, retryable: status === 503 } }
+      const bindingError = ['SKILL_NOT_REGISTERED','TOOL_NOT_BOUND_TO_SKILL'].includes(code)
+      result = { status, body: { code, ...(bindingError && { error:code }), reason, trace_id, retryable: status === 503 } }
     }
     res.writeHead(result.status, { 'Content-Type': 'application/json', ...result.headers })
     res.end(canonical(result.body))
