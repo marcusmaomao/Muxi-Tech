@@ -67,5 +67,45 @@ export function mockAdapters(fault = () => {}, signingKey = process.env.PCX_OA_S
     await oa('cancelApproval', ref)
     instances.get(ref).sheet.cancelled = true
   }
-  return { calls, paperclip, oa, ledger: adapter('ledger') }
+  const ledger = adapter('ledger'), records = new Map()
+  Object.assign(ledger, { dropNextResponse: false, corruptReadback: null, unreachable: false,
+    failNextNotify: false, writeCount: 0 })
+  ledger.listRecords = () => structuredClone([...records.values()])
+  ledger.count = () => records.size
+  ledger.registerQuote = async record => {
+    const { tenant_id, business_no, version_no, action } = record
+    const ref = JSON.stringify([tenant_id,business_no,version_no,action])
+    ledger.writeCount++
+    await ledger('registerQuote',ref)
+    if (!records.has(ref)) records.set(ref, { ...record, registration_id: randomUUID(),
+      registered_at: new Date().toISOString() })
+    if (ledger.dropNextResponse) {
+      ledger.dropNextResponse = false
+      throw new Error('Ledger response lost')
+    }
+    return { ...records.get(ref) }
+  }
+  function read(record) {
+    if (!record) return null
+    const copy = { ...record }, fault = ledger.corruptReadback
+    return Object.assign(copy, typeof fault === 'function' ? fault(copy) : fault)
+  }
+  ledger.readback = async id => {
+    await ledger('readback',id)
+    return read([...records.values()].find(r => r.registration_id === id))
+  }
+  ledger.lookupByBusinessKey = async (tenant, business, version, action) => {
+    const ref = JSON.stringify([tenant,business,version,action])
+    await ledger('lookupByBusinessKey',ref)
+    if (ledger.unreachable) throw new Error('Ledger unavailable')
+    return read(records.get(ref))
+  }
+  ledger.notify = async payload => {
+    if (ledger.failNextNotify) {
+      ledger.failNextNotify = false
+      throw new Error('Notification failed')
+    }
+    return ledger('notify',payload.registration_id)
+  }
+  return { calls, paperclip, oa, ledger }
 }

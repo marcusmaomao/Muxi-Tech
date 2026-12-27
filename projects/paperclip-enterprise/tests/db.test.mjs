@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals','006_s5_actions_audit_cost'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -189,4 +189,38 @@ test('S4 migration can be adopted again and enforces both tenant boundaries', as
   await assert.rejects(db.tx('t_alpha', c => c.query(
     "INSERT INTO pcx.oa_event_buffer(tenant_id,event_id,instance_ref,evidence_ref) VALUES ('t_beta','x','i','r')"),
     'job'), { code: '42501' })
+})
+
+test('S5 repeat migration, tenant boundaries, receipt and cost constraints', async () => {
+  const version = '006_s5_actions_audit_cost'
+  const removed = await db.admin.query('DELETE FROM public.pcx_schema_migrations WHERE version=$1 RETURNING sha256',[version])
+  await migrate(db.admin)
+  assert.deepEqual((await db.admin.query('SELECT sha256 FROM public.pcx_schema_migrations WHERE version=$1',[version])).rows,
+    removed.rows)
+  const tables = ['action_receipt_meta','cost_ledger']
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`,[tables])).rowCount,2)
+  const insert = `INSERT INTO pcx.cost_ledger(tenant_id,entry_id,trace_id,category,amount_fen,rmb_fen,subscription_batch_id)
+    VALUES ($1,$2,'t',$3,$4,$5,$6)`
+  for (const t of tenants) {
+    await db.tx(t,c => c.query(insert,[t,'a','subscription',5,5,'batch']),'app')
+    await db.tx(t,c => c.query(`INSERT INTO pcx.action_receipt_meta
+      (tenant_id,business_no,version_no,state,write_locked,trace_id,etag)
+      VALUES ($1,'Q',1,'UNKNOWN',true,'t','e')`,[t]),'job')
+  }
+  for (const table of tables) for (const role of ['app','job','audit']) await db.tx('t_alpha',async c => {
+    const read = async () => (await c.query(`SELECT tenant_id FROM pcx.${table}`)).rows
+    assert.deepEqual(await read(),[{ tenant_id: 't_alpha' }])
+    await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+    assert.deepEqual(await read(),[])
+  },role)
+  const add = (...args) => db.tx('t_alpha',c => c.query(insert,args),'job')
+  await assert.rejects(add('t_alpha','b','subscription',5,5,'batch'),{ code: '23505' })
+  await assert.rejects(add('t_beta','b','reported',1,1,null),{ code: '42501' })
+  for (const [amount,rmb] of [[0,null],[null,0],[0,0]])
+    await assert.rejects(add('t_alpha','b','unpriced',amount,rmb,null),{ code: '23514' })
+  await add('t_alpha','b','unpriced',null,null,null)
+  for (const change of ["state='VERIFIED'",'write_locked=false'])
+    await assert.rejects(db.tx('t_alpha',c => c.query('UPDATE pcx.action_receipt_meta SET ' + change),'job'),{ code: '23514' })
+  await assert.rejects(db.tx('t_alpha',c => c.query('UPDATE pcx.action_receipt_meta SET revision=2'),'app'),{ code: '42501' })
 })

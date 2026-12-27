@@ -11,7 +11,9 @@ import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
 import { dispatchOrder, handoff, getTask } from './tasks.mjs'
 import { quote, enqueueEvent, rejectSignature, runApprovalWorker } from './quotes.mjs'
+import { registerQuote, reconcile, readReceipt, notify, auditTrace, addCost, listCosts } from './actions.mjs'
 
+const actionRoutes = ['registerQuote','reconcile','readReceipt']
 const quoteRoutes = ['previewCase','freeze','submitApproval','cancelApproval','enqueueEvent']
 const taskRoutes = ['dispatch','handoff','getTask']
 const roomWrites = ['proposeRoom','confirmPlan','decideSeat']
@@ -19,10 +21,20 @@ const spec = JSON.parse(readFileSync(new URL('../contracts/openapi.json', import
 const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
   Object.entries(methods).filter(([, op]) =>
     ['previewDirectory','publishDirectory','getDiff','suspend','getOperation','getPlan','getRoom',
-      ...taskRoutes,...roomWrites,...quoteRoutes].includes(op.operationId)
+      ...taskRoutes,...roomWrites,...quoteRoutes,...actionRoutes].includes(op.operationId)
   ).map(([method, op]) => ({
     method: method.toUpperCase(), op, pattern: new RegExp('^' + path.replace(/\{[^}]+\}/g, '([^/]+)') + '$')
   })))
+
+const readers = [{ employee: [] },{ worker: [] }]
+function internal(method, pattern, operationId, security = readers, parameters = []) {
+  routes.push({ method, pattern, op: { operationId,security,parameters,internal: true } })
+}
+internal('GET',/^\/v1\/internal\/audit-traces\/([^/]+)$/,'auditTrace')
+internal('POST',/^\/v1\/internal\/cases\/([^/]+)\/versions\/([^/]+)\/notifications$/,'notify',
+  [{ worker: [] }],[{ in: 'header', name: 'Idempotency-Key' }])
+internal('GET',/^\/v1\/internal\/cost-ledger$/,'listCosts')
+internal('POST',/^\/v1\/internal\/cost-ledger$/,'addCost')
 
 function timestamp(s) {
   return validDay(s.slice(0, 10)) &&
@@ -41,14 +53,20 @@ async function input(req, op) {
     chunks.push(part)
   }
   if (!size) {
-    if (op.requestBody) fail(422, 'missing_body')
+    if (op.operationId === 'notify') return {}
+    if (op.requestBody || op.operationId === 'addCost') fail(422, 'missing_body')
     return
   }
   let body
   try {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
   } catch {
-    fail(task || room || quoteRoutes.includes(op.operationId) ? 422 : 400, 'invalid_json')
+    fail(op.internal || actionRoutes.includes(op.operationId) || task || room || quoteRoutes.includes(op.operationId) ? 422 : 400, 'invalid_json')
+  }
+  if (op.internal && req.method === 'POST') {
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        (op.operationId === 'notify' && Object.keys(body).length)) fail(422,'invalid_body')
+    return body
   }
   if (!op.requestBody || !body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'invalid_body')
   const ref = op.requestBody.content['application/json'].schema.$ref
@@ -101,15 +119,27 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   const ctx = { ...auth, trace_id, body, route: op.operationId, resource: id || body?.external_id || '',
     key: req.headers['idempotency-key'], match: id && body ? req.headers['if-match'] : undefined }
   if (number) Object.assign(ctx,{ business_no: id, version_no: Number(number), resource: JSON.stringify([id,number]) })
-  const app = isQuote || req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
+  if (ctx.route === 'registerQuote') return registerQuote(pool,ctx,adapters)
+  const app = op.internal || isQuote || req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
   const roleKind = auth.kind === 'worker' ? 'job' : app ? 'app' : 'dir'
-  const result = await withTenantTx(pool, { tenantId: auth.tenant_id, roleKind }, async client => {
+  const tenantId = auth.tenant_id
+  async function checkEmployee(client) {
+    const active = await client.query('SELECT 1 FROM pcx.person WHERE person_id=$1 AND active', [auth.person_id])
+    if (!active.rowCount) fail(403, 'inactive_employee')
+  }
+  if (ctx.route === 'auditTrace') {
+    if (auth.kind === 'employee') await withTenantTx(pool,{ tenantId,roleKind },checkEmployee)
+    return withTenantTx(pool,{ tenantId,roleKind: 'audit' },client => auditTrace(client,ctx))
+  }
+  const result = await withTenantTx(pool, { tenantId, roleKind }, async client => {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
-    if (auth.kind === 'employee') {
-      const active = await client.query('SELECT 1 FROM pcx.person WHERE person_id=$1 AND active', [auth.person_id])
-      if (!active.rowCount) fail(403, 'inactive_employee')
-    }
+    if (auth.kind === 'employee') await checkEmployee(client)
+    if (ctx.route === 'readReceipt') return readReceipt(client,ctx)
+    if (ctx.route === 'reconcile') return idempotent(client,ctx,() => reconcile(client,ctx,adapters.ledger))
+    if (ctx.route === 'notify') return idempotent(client,ctx,() => notify(client,ctx,adapters.ledger))
+    if (ctx.route === 'addCost') return addCost(client,ctx)
+    if (ctx.route === 'listCosts') return listCosts(client,new URL(req.url,'http://localhost').searchParams)
     if (ctx.route === 'enqueueEvent') {
       if (!await adapters.oa.verifyWebhookSignature(body,req.headers['x-oa-signature']))
         return rejectSignature(client,ctx)

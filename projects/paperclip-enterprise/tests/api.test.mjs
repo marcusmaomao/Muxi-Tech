@@ -60,7 +60,7 @@ async function request(path, status, { caller = owner, body, key = `request-${++
   const value = JSON.parse(text)
   const tag = res.headers.get('etag')
   if (path === '/healthz') assert.deepEqual(value, { status: 'ok', db: 'ok' })
-  else {
+  else if (!path.startsWith('/v1/internal/') || path === '/v1/internal/oa-events') {
     const template = Object.keys(spec.paths).find(p =>
       new RegExp('^' + p.replace(/\{[^}]+\}/g, '[^/]+') + '$').test(path))
     const schema = spec.paths[template][method.toLowerCase()].responses[res.status].content['application/json'].schema
@@ -700,5 +700,200 @@ describe('S4 quote approvals', () => {
     await event((await state(10)).oa_instance_ref, 'i3', 'qs', 'sales_lead')
     assert.equal((await state(10)).state, 'APPROVED')
     await request(path(10) + '/applications', 409, { caller, body, etag: (await preview(10)).tag })
+  })
+
+  const otherWorker = issueTestToken({ kind: 'worker', tenant_id: 't_beta', worker_id: 'hr' },secret)
+  const receipt = v => request(path(v) + '/receipt',200,{ caller })
+  async function options(v) {
+    const { value, tag } = await receipt(v)
+    return { caller: worker, etag: tag, body: { action, snapshot_digest: value.snapshot_digest } }
+  }
+  async function approved(v) {
+    adapters.ledger = mockAdapters().ledger
+    await submit(v,await draft(v,100,82,null))
+    const sheet = await state(v)
+    await event(sheet.oa_instance_ref,'a' + v,'qs','sales_lead')
+    assert.equal((await receipt(v)).value.state,'APPROVED')
+    return options(v)
+  }
+
+  test('S5 employee and tenant boundaries, strict inputs and live approval checks', async () => {
+    for (const [v,expected] of [[1,'FROZEN'],[5,'RETURNED'],[7,'REVOKED'],[8,'EXPIRED'],[9,'PENDING'],[3,'APPROVED']]) {
+      assert.equal((await receipt(v)).value.state,expected)
+      await request(path(v) + '/registrations',409,await options(v))
+    }
+    const opts = await approved(11), url = path(11) + '/registrations'
+    await request(path(11) + '/receipt',404,{ caller: beta })
+    for (const endpoint of [url,path(11) + '/reconciliations']) {
+      await request(endpoint,403,{ ...opts,caller })
+      await request(endpoint,404,{ ...opts,caller: otherWorker })
+      await request(endpoint,422,{ ...opts,key: null })
+      await request(endpoint,422,{ ...opts,etag: null })
+      await request(endpoint,422,{ ...opts,body: { ...opts.body,extra: 1 } })
+      for (const action of ['send_external','sign_contract','pay_invoice'])
+        await request(endpoint,422,{ ...opts,body: { ...opts.body,action } })
+      await request(endpoint,412,{ ...opts,etag: 'stale' })
+      await request(endpoint,412,{ ...opts,body: { action,snapshot_digest: 'wrong' } })
+    }
+    await request(path(11) + '/reconciliations',409,opts)
+    await request('/v1/internal/cases/Q-017/versions/11/notifications',409,{ caller: worker,body: {} })
+    const sheet = await adapters.oa.findByRequestNo((await state(11)).oa_request_no)
+    for (const prop of ['price_fen','cost_fen','packet_hash','cancelled','revoked']) {
+      const old = sheet[prop]
+      sheet[prop] = true
+      await request(url,409,opts)
+      sheet[prop] = old
+    }
+    await query("UPDATE pcx.person SET active=false WHERE person_id='qs'")
+    await request(url,422,opts)
+    await query("UPDATE pcx.person SET active=true WHERE person_id='qs'")
+    await query("UPDATE pcx.room SET closed_at=now() WHERE room_id='quote'")
+    await request(url,409,opts)
+    await query("UPDATE pcx.room SET closed_at=null WHERE room_id='quote'")
+    await query("UPDATE pcx.room_member SET consent='revoked' WHERE room_id='quote' AND person_id='qx'")
+    await request(url,409,opts)
+    await query("UPDATE pcx.room_member SET consent='accepted' WHERE room_id='quote' AND person_id='qx'")
+    adapters.oa.addNode(sheet.instance_ref,{ event_id: 'bad', person_id: 'qa',role_code: 'sales_lead',verdict: 'approve' })
+    await request(url,409,opts)
+    await request(path(11) + '/cancellations',202,{ ...opts,caller })
+    await request(url,409,await options(11))
+    assert.equal(adapters.ledger.writeCount,0)
+    assert.equal((await query('SELECT * FROM pcx.effect')).length,0)
+  })
+
+  test('S5 registration, replay, readback evidence, notifications and redacted audit chain', async () => {
+    const opts = { ...await approved(12),key: 'r1' }, url = path(12) + '/registrations'
+    const op = await request(url,202,opts)
+    await poll(op,worker)
+    assert.equal(op.value.status,'succeeded')
+    assert.deepEqual(await request(url,202,opts),op)
+    await request(url,409,{ ...opts,body: { action,snapshot_digest: 'x' } })
+    const { value,tag } = await receipt(12)
+    assert.equal(tag,op.tag)
+    assert.deepEqual(await request(url,202,{ ...opts,etag: tag }),op)
+    assert.equal(value.state,'VERIFIED')
+    assert.ok(value.registration_id && value.verified_at && value.evidence_refs.length)
+    assert.deepEqual(await query('SELECT state,receipt_ref FROM pcx.effect WHERE version_no=12'),
+      [{ state: 'registered',receipt_ref: value.registration_id }])
+    assert.deepEqual(await query("SELECT attempts,sent_at IS NOT NULL AS sent FROM pcx.outbox WHERE version_no=12 AND command='register_quote'"),
+      [{ attempts: 1,sent: true }])
+    await request(url,409,{ ...opts,key: 'r2',etag: tag })
+    const notify = '/v1/internal/cases/Q-017/versions/12/notifications'
+    const n = { caller: worker,body: {},key: 'n1' }
+    await request(notify,403,{ ...n,caller })
+    await request(notify,422,{ ...n,key: null })
+    adapters.ledger.failNextNotify = true
+    assert.equal((await request(notify,202,n)).value.status,'failed')
+    const retry = await request(notify,202,{ ...n,key: 'n2' })
+    assert.equal(retry.value.status,'succeeded')
+    assert.deepEqual(await request(notify,202,{ ...n,key: 'n2' }),retry)
+    const trace = '/v1/internal/audit-traces/' + op.value.trace_id
+    const audit = await request(trace,200,{ caller })
+    assert.equal(audit.value.redacted,true)
+    assert.equal(audit.value.receipts[0].notification_count,2)
+    assert.equal(audit.value.operations.length,3)
+    assert.deepEqual(audit.value.events.map(e => e.outcome),['DISPATCHING','VERIFIED','notification_failed','notified'])
+    assert.doesNotMatch(audit.text,/customer|actor_ref|evidence_ref|worker:hr/)
+    await request(trace,404,{ caller: beta })
+    await request(trace,404,{ caller: otherWorker })
+    assert.equal(adapters.ledger.count(),1)
+    assert.equal(adapters.ledger.writeCount,1)
+  })
+
+  test('S5 lost response locks writes, unavailable and missing lookups then repeated reconciliation', async () => {
+    const opts = await approved(13), ledger = adapters.ledger
+    const url = path(13) + '/registrations', lookup = path(13) + '/reconciliations'
+    ledger.dropNextResponse = true
+    const op = await request(url,202,{ ...opts,key: 'r1' })
+    assert.equal(op.value.status,'manual')
+    const unknown = await receipt(13)
+    assert.equal(unknown.value.state,'UNKNOWN')
+    assert.equal(unknown.value.registration_id,null)
+    assert.equal(unknown.value.verified_at,null)
+    assert.equal((await request(url,409,{ ...opts,key: 'r2',etag: op.tag })).value.code,'write_locked_unknown')
+    const check = async idem => request(lookup,202,{ ...await options(13),key: idem })
+    ledger.unreachable = true
+    await check('u1')
+    ledger.unreachable = false
+    const original = ledger.lookupByBusinessKey
+    ledger.lookupByBusinessKey = async () => null
+    await check('u2')
+    ledger.lookupByBusinessKey = original
+    const meta = async () => (await query('SELECT * FROM pcx.action_receipt_meta WHERE version_no=13'))[0]
+    assert.equal((await meta()).write_locked,true)
+    assert.equal((await meta()).state,'UNKNOWN')
+    const first = await check('rec1')
+    assert.deepEqual(await check('rec1'),first)
+    const verified = await request(path(13) + '/receipt',200,{ caller: worker })
+    assert.equal(verified.tag,first.tag)
+    assert.equal(verified.value.state,'VERIFIED')
+    assert.ok(verified.value.registration_id && verified.value.verified_at && verified.value.evidence_refs.length)
+    await check('rec2')
+    assert.deepEqual((await receipt(13)).value,verified.value)
+    assert.equal((await meta()).reconcile_attempts,4)
+    assert.equal((await meta()).write_locked,false)
+    assert.equal(ledger.count(),1)
+    assert.equal(ledger.writeCount,1)
+  })
+
+  test('S5 mismatched readback requires correction and never issues a replacement write', async () => {
+    const opts = await approved(14)
+    for (const prop of ['price_fen','cost_fen','customer_name','snapshot_digest','registration_id']) {
+      adapters.ledger.corruptReadback = { [prop]: 'wrong' }
+      const first = prop === 'price_fen'
+      await request(path(14) + (first ? '/registrations' : '/reconciliations'),202,first ? opts : await options(14))
+      const { value } = await receipt(14)
+      assert.equal(value.state,'CORRECTION_REQUIRED')
+      assert.equal(value.registration_id,null)
+      assert.equal(value.verified_at,null)
+      assert.equal((await query('SELECT state FROM pcx.effect WHERE version_no=14'))[0].state,'manual')
+    }
+    await request(path(14) + '/registrations',409,await options(14))
+    assert.equal(adapters.ledger.writeCount,1)
+  })
+
+  test('S5 live finance sign-off is required for low margins', async () => {
+    adapters.ledger = mockAdapters().ledger
+    await query("UPDATE pcx.assignment SET valid_to=null WHERE person_id='qf'")
+    await submit(15,await draft(15))
+    const ref = (await state(15)).oa_instance_ref
+    await event(ref,'s15','qs','sales_lead')
+    await event(ref,'f15','qf','finance')
+    const opts = await options(15)
+    const url = path(15) + '/registrations'
+    await query("UPDATE pcx.assignment SET valid_to=clock_timestamp() WHERE person_id='qf'")
+    await request(url,422,opts)
+    assert.equal(adapters.ledger.writeCount,0)
+    await query("UPDATE pcx.assignment SET valid_to=null WHERE person_id='qf'")
+    await request(url,202,opts)
+    assert.equal((await receipt(15)).value.state,'VERIFIED')
+    assert.equal(adapters.ledger.writeCount,1)
+  })
+
+  test('S5 CNY costs separate retries, unknown values, subscriptions and tenants', async () => {
+    const url = '/v1/internal/cost-ledger'
+    const base = { trace_id: 't',business_no: 'Q-017',currency: 'CNY',amount_fen: 10,rmb_fen: 10,is_retry: false }
+    const post = (category,change = {},status = 201) =>
+      request(url,status,{ caller: worker,body: { ...base,category,...change } })
+    for (const category of ['reported','estimated','actual_paid']) await post(category)
+    await post('reported',{ is_retry: true })
+    await post('unpriced',{ amount_fen: null,rmb_fen: null })
+    await post('unpriced',{ amount_fen: 0,rmb_fen: 0 },422)
+    for (const change of [{ amount_fen: null },{ rmb_fen: -1 },{ is_retry: 1 },{ amount_fen: 1.1 },
+      { rmb_fen: 2**53 },{ currency: 'USD' },{ tenant_id: 't_beta' }]) await post('reported',change,422)
+    await post('other',{},422)
+    await post('subscription',{ subscription_batch_id: 'b' })
+    await post('subscription',{ subscription_batch_id: 'b' },409)
+    await post('estimated',{ trace_id: 'other' })
+    await post('reported',{ business_no: 'other' })
+    const { value } = await request(url + '?trace_id=t&business_no=Q-017',200,{ caller })
+    assert.equal(value.items.length,6)
+    assert.equal(value.retry_count,1)
+    assert.equal(value.retry_rmb_fen,10)
+    assert.deepEqual(value.totals_by_category,{ reported: { count: 2,rmb_fen: 20 },estimated: { count: 1,rmb_fen: 10 },
+      unpriced: { count: 1,rmb_fen: null },subscription: { count: 1,rmb_fen: 10 },actual_paid: { count: 1,rmb_fen: 10 } })
+    assert.deepEqual((await request(url,200,{ caller: beta })).value.items,[])
+    await request(url,201,{ caller: beta,body: { ...base,category: 'subscription',subscription_batch_id: 'b' } })
+    assert.equal((await request(url,200,{ caller: worker })).value.items.length,8)
   })
 })
