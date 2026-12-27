@@ -1,0 +1,10 @@
+[
+  {"id":"sales","name":"销售甲","tenant":"T1","dept":"大客户中心","kind":"human","roles":["propose","own_A"]},
+  {"id":"lead","name":"销售乙","tenant":"T1","dept":"大客户中心","kind":"human","roles":["sales_lead"]},
+  {"id":"fin","name":"财务丙","tenant":"T1","dept":"财务部","kind":"human","roles":["finance"]},
+  {"id":"tech","name":"售前丁","tenant":"T1","dept":"解决方案部","kind":"human","roles":["own_B"]},
+  {"id":"A","name":"报价助手A","tenant":"T1","dept":"大客户中心","kind":"agent","owner":"sales","roles":["quote_A"]},
+  {"id":"B","name":"复核助手B","tenant":"T1","dept":"解决方案部","kind":"agent","owner":"tech","roles":["review_B"]},
+  {"id":"ops","name":"运营戊","tenant":"T1","dept":"运营部","kind":"human","roles":["propose"]},
+  {"id":"outside","name":"其他公司员工","tenant":"T2","dept":"财务部","kind":"human","roles":["finance","propose"]}
+]

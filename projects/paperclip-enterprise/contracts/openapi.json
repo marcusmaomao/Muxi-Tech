@@ -1,0 +1,3968 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "企业人机协作扩展接口草案",
+    "version": "1.0.0",
+    "description": "本项目设计，未部署。与 Paperclip 原生 /api 分开。会话、所在企业、员工、岗位、设备均由服务端认证并关联。请求正文只能指定操作对象。统一时间采用 ISO 8601 带时区。操作编号只能在原租户和可见范围内查询。写请求按租户、当前主体、路由、资源和幂等键防重，相同键不同内容返回 409。If-Match 引用资源的强 ETag。人员正式签字仅发生在 OA。"
+  },
+  "servers": [
+    {
+      "url": "https://collaboration.example.invalid"
+    }
+  ],
+  "paths": {
+    "/v1/directory/imports": {
+      "post": {
+        "operationId": "previewDirectory",
+        "summary": "创建导入预检",
+        "description": "只接收已登记的不可变文件引用。禁止传入任意网络地址。批次入箱后查操作获取批次号。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "previewDirectory-Q017-v3",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewDirectoryInput"
+              },
+              "example": {
+                "source": "HR",
+                "source_version": "20261226-02",
+                "mode": "delta",
+                "manifest_ref": "object-org-02"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/directory/imports/{batchId}": {
+      "get": {
+        "operationId": "getDiff",
+        "summary": "读取差异",
+        "description": "包含缺页、循环、重名和权限扩张处置。",
+        "parameters": [
+          {
+            "name": "batchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/directory/imports/{batchId}/publish": {
+      "post": {
+        "operationId": "publishDirectory",
+        "summary": "发布目录",
+        "description": "检查预检 ETag 与差异摘要，扩权另查第二名复核人的真实决定。",
+        "parameters": [
+          {
+            "name": "batchId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "publishDirectory-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishDirectoryInput"
+              },
+              "example": {
+                "diff_digest": "digest-02",
+                "review_ref": "review-02"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/directory/suspensions": {
+      "post": {
+        "operationId": "suspend",
+        "summary": "即时停用",
+        "description": "仅信任已核验的目录事件。先拒绝新操作，再回收和对账。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "suspend-Q017-v3",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuspendInput"
+              },
+              "example": {
+                "source": "HR",
+                "external_id": "emp-321",
+                "event_id": "event-4",
+                "effective_at": "2026-12-26T09:00:00+08:00"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/room-plans": {
+      "post": {
+        "operationId": "proposeRoom",
+        "summary": "提交组房意图",
+        "description": "协调助手只生成提案。由后端检索项目名册，不接受模型提供的任意群成员。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "proposeRoom-Q017-v3",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposeRoomInput"
+              },
+              "example": {
+                "project_ref": "P-09",
+                "business_no": "Q-017",
+                "instruction": "请项目售前和财务带各自助手核对第三版报价，只在内部登记。",
+                "bridge": "none"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/room-plans/{planId}": {
+      "get": {
+        "operationId": "getPlan",
+        "summary": "读取候选和同意状态",
+        "description": "无权读取的身份信息必须隐藏。",
+        "parameters": [
+          {
+            "name": "planId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/room-plans/{planId}/confirm": {
+      "post": {
+        "operationId": "confirmPlan",
+        "summary": "确认名单",
+        "description": "发起人只可在当前计划内选择，跨部门放行还需验证项目许可。",
+        "parameters": [
+          {
+            "name": "planId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "confirmPlan-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPlanInput"
+              },
+              "example": {
+                "seats": [
+                  "sales",
+                  "tech",
+                  "finance",
+                  "A",
+                  "B"
+                ],
+                "scope_version": "scope-3"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/room-plans/{planId}/consents": {
+      "post": {
+        "operationId": "decideSeat",
+        "summary": "本人同意或撤回单一席位",
+        "description": "本人席位和自己持有的助手席位各确认一次。拒绝和撤销时范围须为空。并发确认冲突时重新读取计划。",
+        "parameters": [
+          {
+            "name": "planId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "decideSeat-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideSeatInput"
+              },
+              "example": {
+                "seat_id": "A",
+                "choice": "accept",
+                "scopes": [
+                  "technical.read",
+                  "draft.write"
+                ],
+                "expires_at": "2026-12-27T12:00:00+08:00",
+                "spend_limit_fen": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rooms/{roomId}/work-orders": {
+      "post": {
+        "operationId": "dispatch",
+        "summary": "派发任务包",
+        "description": "校验房间授权、参会主体、预算和输入版本。拒绝环形依赖。仅允许显式派工。",
+        "parameters": [
+          {
+            "name": "roomId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "dispatch-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DispatchInput"
+              },
+              "example": {
+                "business_no": "Q-017",
+                "version_no": 3,
+                "tasks": [
+                  {
+                    "key": "price",
+                    "agent_ref": "B",
+                    "needs": [],
+                    "input_refs": [
+                      "price-v3"
+                    ]
+                  },
+                  {
+                    "key": "terms",
+                    "agent_ref": "A",
+                    "needs": [],
+                    "input_refs": [
+                      "terms-v3"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}/handoff": {
+      "post": {
+        "operationId": "handoff",
+        "summary": "在受控执行器内交接",
+        "description": "从设备中继关联实际 Agent 和凭据。目标必须另有读取权，服务重新计算可委托范围。不传旧凭证。",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "handoff-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffInput"
+              },
+              "example": {
+                "claim_epoch": 1,
+                "receiver_binding": "reviewer-C",
+                "grant_ref": "grant-review-3",
+                "evidence_refs": [
+                  "cost-v3"
+                ],
+                "pending": [
+                  "复算毛利"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/freeze": {
+      "post": {
+        "operationId": "freeze",
+        "summary": "确认不可变版本",
+        "description": "If-Match 是草稿 ETag。后端从权威原始资料重算预览摘要、路由、审批人、期限及金额。与用户确认不符则停止。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "freeze-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FreezeInput"
+              },
+              "example": {
+                "action": "register_quote",
+                "customer_ref": "customer-01",
+                "recipient_ref": "internal-ledger",
+                "price_fen": 12600000,
+                "cost_fen": 10710000,
+                "currency": "CNY",
+                "tax_basis": "exclusive",
+                "attachment_versions": [
+                  "terms-v3",
+                  "cost-v3"
+                ],
+                "preview_digest": "digest-v3",
+                "policy_version": "quote-policy-1"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/applications": {
+      "post": {
+        "operationId": "submitApproval",
+        "summary": "提交正式 OA",
+        "description": "发起人核版本，持久化稳定请求号后由专用服务发送。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "submitApproval-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitApprovalInput"
+              },
+              "example": {
+                "snapshot_digest": "digest-v3",
+                "action": "register_quote"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/cancellations": {
+      "post": {
+        "operationId": "cancelApproval",
+        "summary": "请求撤回",
+        "description": "转待核，先阻断登记再回查。已写入的发起更正。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "cancelApproval-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelApprovalInput"
+              },
+              "example": {
+                "snapshot_digest": "digest-v3",
+                "action": "register_quote"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/registrations": {
+      "post": {
+        "operationId": "registerQuote",
+        "summary": "内部报价登记",
+        "description": "仅专用服务。写前重新核验 OA 原单、岗位分离、金额、有效性和业务键。结果不明转查单。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "registerQuote-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterQuoteInput"
+              },
+              "example": {
+                "snapshot_digest": "digest-v3",
+                "action": "register_quote"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/reconciliations": {
+      "post": {
+        "operationId": "reconcile",
+        "summary": "只查原单和回执",
+        "description": "异常时按稳定业务键查询，不产生第二次业务效果。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "reconcile-Q017-v3",
+            "in": "header"
+          },
+          {
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "\"rev-3\"",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileInput"
+              },
+              "example": {
+                "snapshot_digest": "digest-v3",
+                "action": "register_quote"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/internal/oa-events": {
+      "post": {
+        "operationId": "enqueueEvent",
+        "summary": "接收已验真的事件线索",
+        "description": "仅厂商回调适配器可调。外层按官方方案校验、解密、限时与去重。可靠持久化后才回应厂商。处理端按原实例重新查验，禁止凭事件内容放行。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "example": "enqueueEvent-Q017-v3",
+            "in": "header"
+          }
+        ],
+        "security": [
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已受理，仅表示已记录意图。按 read_path 取进度。resource_ref 在创建完成前可指向意图资源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnqueueEventInput"
+              },
+              "example": {
+                "connector_ref": "approval-sandbox",
+                "event_id": "evt-11",
+                "instance_ref": "OA-0001",
+                "evidence_ref": "sealed-event-11",
+                "received_at": "2026-12-26T12:30:00+08:00"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/receipt": {
+      "get": {
+        "operationId": "readReceipt",
+        "summary": "查看审批和业务回执",
+        "description": "登记号与回读证据齐全后才能 VERIFIED。字段按授权脱敏。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          },
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operations/{operationId}": {
+      "get": {
+        "operationId": "getOperation",
+        "summary": "读取异步操作",
+        "description": "单步成功不表示整个流程完成。最终结果查业务回执。",
+        "parameters": [
+          {
+            "name": "operationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          },
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rooms/{roomId}": {
+      "get": {
+        "operationId": "getRoom",
+        "summary": "取得实际房间版本",
+        "description": "同意席位不等于实际成员，须逐个读回。",
+        "parameters": [
+          {
+            "name": "roomId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}": {
+      "get": {
+        "operationId": "getTask",
+        "summary": "查看可交接任务",
+        "description": "只供授权设备中继读取任务投影。禁止返回领取密钥。",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        ],
+        "security": [
+          {
+            "worker": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cases/{businessNo}/versions/{versionNo}/preview": {
+      "get": {
+        "operationId": "previewCase",
+        "summary": "核对冻结前的全部内容",
+        "description": "只有能阅读全部决策字段的送审经办人可以调此预览。权限不足则改交合适的经办人，不得用遮盖字段代表确认。",
+        "parameters": [
+          {
+            "name": "businessNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "versionNo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        ],
+        "security": [
+          {
+            "employee": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按当前权限返回投影。版本标识来自 ETag。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Draft"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "description": "此资源当前版本。"
+              }
+            }
+          },
+          "401": {
+            "description": "身份不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "授权不足或主体已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "键冲突或状态冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "版本落后",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "业务语义无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用。先查原操作",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "employee": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "登录后换取的短期受限凭据，服务端核验员工和设备。"
+      },
+      "worker": {
+        "type": "mutualTLS",
+        "description": "仅专用服务身份，分离签批回查、写入、设备中继和目录角色，按租户和动作映射。"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "trace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "reason",
+          "trace_id",
+          "retryable"
+        ],
+        "additionalProperties": false
+      },
+      "Operation": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "read_path": {
+            "type": "string",
+            "pattern": "^/v1/operations/[^/]+$"
+          },
+          "trace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "running",
+              "failed",
+              "succeeded",
+              "manual"
+            ]
+          },
+          "resource_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "operation_id",
+          "read_path",
+          "trace_id",
+          "status",
+          "resource_ref"
+        ],
+        "additionalProperties": false
+      },
+      "Plan": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "scope_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "inviting",
+              "blocked",
+              "ready",
+              "expired"
+            ]
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seat_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "employee",
+                    "agent"
+                  ]
+                },
+                "subject_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "owner_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "visibility": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "uniqueItems": true
+                },
+                "expires_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "decision": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "accepted",
+                    "rejected",
+                    "revoked"
+                  ]
+                }
+              },
+              "required": [
+                "seat_id",
+                "kind",
+                "subject_ref",
+                "owner_ref",
+                "reason",
+                "visibility",
+                "expires_at",
+                "decision"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "plan_id",
+          "scope_version",
+          "state",
+          "members"
+        ],
+        "additionalProperties": false
+      },
+      "Receipt": {
+        "type": "object",
+        "properties": {
+          "business_no": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version_no": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "register_quote"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "FROZEN",
+              "PENDING",
+              "APPROVED",
+              "DISPATCHING",
+              "UNKNOWN",
+              "VERIFIED",
+              "REJECTED",
+              "RETURNED",
+              "REVOKED",
+              "EXPIRED",
+              "MANUAL",
+              "CORRECTION_REQUIRED"
+            ]
+          },
+          "snapshot_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "oa_instance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registration_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "business_no",
+          "version_no",
+          "action",
+          "state",
+          "snapshot_digest",
+          "oa_instance",
+          "registration_id",
+          "verified_at",
+          "evidence_refs"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "VERIFIED"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "oa_instance": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "registration_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "evidence_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "uniqueItems": true
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Preview": {
+        "type": "object",
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "source_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "changed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "added": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "disabled": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "privilege_increases": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "impacted_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "blocking_errors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "diff_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "batch_id",
+          "source_version",
+          "changed",
+          "added",
+          "disabled",
+          "privilege_increases",
+          "impacted_refs",
+          "blocking_errors",
+          "diff_digest"
+        ],
+        "additionalProperties": false
+      },
+      "PreviewDirectoryInput": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "source_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "full",
+              "delta"
+            ]
+          },
+          "manifest_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "source",
+          "source_version",
+          "mode",
+          "manifest_ref"
+        ],
+        "additionalProperties": false
+      },
+      "PublishDirectoryInput": {
+        "type": "object",
+        "properties": {
+          "diff_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "review_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "diff_digest",
+          "review_ref"
+        ],
+        "additionalProperties": false
+      },
+      "SuspendInput": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "external_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "event_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "effective_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "source",
+          "external_id",
+          "event_id",
+          "effective_at"
+        ],
+        "additionalProperties": false
+      },
+      "ProposeRoomInput": {
+        "type": "object",
+        "properties": {
+          "project_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "business_no": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "bridge": {
+            "type": "string",
+            "enum": [
+              "none",
+              "feishu"
+            ]
+          }
+        },
+        "required": [
+          "project_ref",
+          "business_no",
+          "instruction",
+          "bridge"
+        ],
+        "additionalProperties": false
+      },
+      "ConfirmPlanInput": {
+        "type": "object",
+        "properties": {
+          "seats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "scope_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "seats",
+          "scope_version"
+        ],
+        "additionalProperties": false
+      },
+      "DecideSeatInput": {
+        "type": "object",
+        "properties": {
+          "seat_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "choice": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "reject",
+              "revoke"
+            ]
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "spend_limit_fen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "seat_id",
+          "choice",
+          "scopes",
+          "expires_at",
+          "spend_limit_fen"
+        ],
+        "additionalProperties": false
+      },
+      "DispatchInput": {
+        "type": "object",
+        "properties": {
+          "business_no": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version_no": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "agent_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "needs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "minItems": 0,
+                  "maxItems": 100,
+                  "uniqueItems": true
+                },
+                "input_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "key",
+                "agent_ref",
+                "needs",
+                "input_refs"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "business_no",
+          "version_no",
+          "tasks"
+        ],
+        "additionalProperties": false
+      },
+      "HandoffInput": {
+        "type": "object",
+        "properties": {
+          "claim_epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "receiver_binding": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "grant_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "claim_epoch",
+          "receiver_binding",
+          "grant_ref",
+          "evidence_refs",
+          "pending"
+        ],
+        "additionalProperties": false
+      },
+      "FreezeInput": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "register_quote"
+            ]
+          },
+          "customer_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "recipient_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "price_fen": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "cost_fen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "CNY"
+            ]
+          },
+          "tax_basis": {
+            "type": "string",
+            "enum": [
+              "inclusive",
+              "exclusive"
+            ]
+          },
+          "attachment_versions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "preview_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "policy_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "action",
+          "customer_ref",
+          "recipient_ref",
+          "price_fen",
+          "cost_fen",
+          "currency",
+          "tax_basis",
+          "attachment_versions",
+          "preview_digest",
+          "policy_version"
+        ],
+        "additionalProperties": false
+      },
+      "SubmitApprovalInput": {
+        "type": "object",
+        "properties": {
+          "snapshot_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "register_quote"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_digest",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "CancelApprovalInput": {
+        "type": "object",
+        "properties": {
+          "snapshot_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "register_quote"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_digest",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "RegisterQuoteInput": {
+        "type": "object",
+        "properties": {
+          "snapshot_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "register_quote"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_digest",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "ReconcileInput": {
+        "type": "object",
+        "properties": {
+          "snapshot_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "register_quote"
+            ]
+          }
+        },
+        "required": [
+          "snapshot_digest",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "EnqueueEventInput": {
+        "type": "object",
+        "properties": {
+          "connector_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "event_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "instance_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "evidence_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "connector_ref",
+          "event_id",
+          "instance_ref",
+          "evidence_ref",
+          "received_at"
+        ],
+        "additionalProperties": false
+      },
+      "Room": {
+        "type": "object",
+        "properties": {
+          "room_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "PROPOSED",
+              "CONFIRMED",
+              "INVITING",
+              "PROVISIONING",
+              "ACTIVE",
+              "SUSPENDED"
+            ]
+          },
+          "scope_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "subject_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "channel_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "room_ref",
+          "state",
+          "scope_version",
+          "subject_refs",
+          "channel_ref"
+        ],
+        "additionalProperties": false
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "task_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "assignee_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version_no": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "claim_epoch": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "visible_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 0,
+            "maxItems": 100,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "task_ref",
+          "assignee_ref",
+          "state",
+          "version_no",
+          "claim_epoch",
+          "visible_evidence"
+        ],
+        "additionalProperties": false
+      },
+      "Draft": {
+        "type": "object",
+        "properties": {
+          "business_no": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version_no": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "preview_digest": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "policy_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "price_fen": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "cost_fen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "customer_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "recipient_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "CNY"
+            ]
+          },
+          "tax_basis": {
+            "type": "string",
+            "enum": [
+              "inclusive",
+              "exclusive"
+            ]
+          },
+          "attachment_versions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "required_roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true
+          },
+          "valid_until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "business_no",
+          "version_no",
+          "preview_digest",
+          "policy_version",
+          "price_fen",
+          "cost_fen",
+          "customer_ref",
+          "recipient_ref",
+          "currency",
+          "tax_basis",
+          "attachment_versions",
+          "required_roles",
+          "valid_until"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

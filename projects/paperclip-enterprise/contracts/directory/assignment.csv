@@ -1,0 +1,6 @@
+﻿tenant_id,source,external_id,person_id,unit_id,role_code,valid_from,valid_to,is_primary
+t1,hr,J01,U01,SA,propose,2026-01-01,,1
+t1,hr,J02,U02,TE,review,2026-01-01,,1
+t1,hr,J03,U02,SA,sales_lead,2026-10-01,2027-03-31,0
+t1,hr,J04,U03,FI,finance,2026-01-01,,1
+t1,hr,J05,U04,SA,propose,2026-01-01,,1

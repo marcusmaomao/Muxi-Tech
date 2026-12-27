@@ -1,0 +1,5 @@
+﻿tenant_id,source,external_id,parent_id,name,status
+t1,hr,HQ,,示例公司,active
+t1,hr,SA,HQ,销售部,active
+t1,hr,FI,HQ,财务部,active
+t1,hr,TE,HQ,解决方案部,active

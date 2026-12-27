@@ -1,0 +1,15 @@
+{
+  "name": "paperclip-enterprise",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^22 || ^24" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "db:migrate": "node src/db/migrate.mjs",
+    "baseline:check": "node scripts/baseline-check.mjs",
+    "test:db": "node --test tests/db.test.mjs",
+    "test:api": "node --test tests/api.test.mjs"
+  },
+  "dependencies": { "pg": "^8.13.1" }
+}

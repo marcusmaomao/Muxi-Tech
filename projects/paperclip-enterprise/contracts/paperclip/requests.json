@@ -1,0 +1,742 @@
+{
+  "release": "v2026.1221.0",
+  "commit": "f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7",
+  "scenario": "Q017 v3",
+  "channel": "quotes/q017",
+  "mode": "offline-example",
+  "steps": [
+    {
+      "id": "create",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels",
+      "body": {
+        "path": "quotes/q017",
+        "visibility": "private",
+        "defaultProjectId": "{{projectId}}"
+      },
+      "expect": 201
+    },
+    {
+      "id": "initialMembers",
+      "actor": "发起人",
+      "method": "GET",
+      "path": "/api/companies/{{companyId}}/channels/members?channel=quotes%2Fq017",
+      "expect": 200
+    },
+    {
+      "id": "finance",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/members",
+      "body": {
+        "channel": "quotes/q017",
+        "userId": "{{financeUserId}}"
+      },
+      "expect": 201
+    },
+    {
+      "id": "add_price",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/members",
+      "body": {
+        "channel": "quotes/q017",
+        "agent": "@price"
+      },
+      "expect": 201
+    },
+    {
+      "id": "add_terms",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/members",
+      "body": {
+        "channel": "quotes/q017",
+        "agent": "@terms"
+      },
+      "expect": 201
+    },
+    {
+      "id": "add_cost",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/members",
+      "body": {
+        "channel": "quotes/q017",
+        "agent": "@cost"
+      },
+      "expect": 201
+    },
+    {
+      "id": "add_check",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/members",
+      "body": {
+        "channel": "quotes/q017",
+        "agent": "@check"
+      },
+      "expect": 201
+    },
+    {
+      "id": "verifyMembers",
+      "actor": "发起人",
+      "method": "GET",
+      "path": "/api/companies/{{companyId}}/channels/members?channel=quotes%2Fq017",
+      "expect": 200
+    },
+    {
+      "id": "stream",
+      "actor": "发起人",
+      "method": "GET",
+      "path": "/api/companies/{{companyId}}/events/stream?channel=quotes%2Fq017&after=evt_0",
+      "expect": 200,
+      "headers": {
+        "Accept": "text/event-stream"
+      }
+    },
+    {
+      "id": "discuss",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/posts",
+      "body": {
+        "channel": "quotes/q017",
+        "text": "Q017 v3 仅讨论报价草稿。请基于受控文档核对取价、条款和复核结果。",
+        "idempotencyKey": "q017-v3-discussion"
+      },
+      "expect": 201
+    },
+    {
+      "id": "batch",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/issues/batch",
+      "body": {
+        "channel": "quotes/q017",
+        "idempotencyKey": "q017-v3-plan",
+        "tasks": [
+          {
+            "key": "price",
+            "title": "Q017 v3 取价并交成本岗复算",
+            "labels": {
+              "stage": "fetch",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "terms",
+            "title": "Q017 v3 检查付款和履约条款",
+            "labels": {
+              "stage": "terms",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "review",
+            "title": "Q017 v3 汇总复核，申请人工确认",
+            "labels": {
+              "stage": "review",
+              "rev": "v3"
+            },
+            "needs": [
+              "price",
+              "terms"
+            ]
+          }
+        ]
+      },
+      "expect": 201
+    },
+    {
+      "id": "fetchLease",
+      "actor": "@price",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "channel": "quotes/q017",
+        "ready": true,
+        "labels": [
+          "stage=fetch",
+          "rev=v3"
+        ],
+        "leaseSec": 300,
+        "waitSec": 15
+      },
+      "expect": 200
+    },
+    {
+      "id": "termsLease",
+      "actor": "@terms",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "channel": "quotes/q017",
+        "ready": true,
+        "labels": [
+          "stage=terms",
+          "rev=v3"
+        ],
+        "leaseSec": 300,
+        "waitSec": 15
+      },
+      "expect": 200
+    },
+    {
+      "id": "renew",
+      "actor": "@price",
+      "method": "POST",
+      "path": "/api/issues/{{priceId}}/claim/renew",
+      "body": {
+        "claimEpoch": "{{fetchLease.claimEpoch}}",
+        "leaseSec": 300
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{fetchLease.claimToken}}"
+      }
+    },
+    {
+      "id": "handoff",
+      "actor": "@price",
+      "method": "POST",
+      "path": "/api/issues/{{priceId}}/handoff",
+      "body": {
+        "claimEpoch": "{{fetchLease.claimEpoch}}",
+        "assignee": "@cost",
+        "status": "todo",
+        "ifLabels": {
+          "stage": "fetch",
+          "rev": "v3"
+        },
+        "labels": {
+          "stage": "cost"
+        },
+        "comment": "取价材料引用 {{priceRef}}。请复算同一版本成本。"
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{fetchLease.claimToken}}"
+      }
+    },
+    {
+      "id": "costLease",
+      "actor": "@cost",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "channel": "quotes/q017",
+        "ready": true,
+        "labels": [
+          "stage=cost",
+          "rev=v3"
+        ],
+        "leaseSec": 300,
+        "waitSec": 15,
+        "assignee": "me"
+      },
+      "expect": 200
+    },
+    {
+      "id": "termsDone",
+      "actor": "@terms",
+      "method": "POST",
+      "path": "/api/issues/{{termsId}}/claim/complete",
+      "body": {
+        "claimEpoch": "{{termsLease.claimEpoch}}",
+        "message": "Q017 v3 条款核对完毕，证据引用 {{termsRef}}。"
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{termsLease.claimToken}}"
+      }
+    },
+    {
+      "id": "costDone",
+      "actor": "@cost",
+      "method": "POST",
+      "path": "/api/issues/{{priceId}}/claim/complete",
+      "body": {
+        "claimEpoch": "{{costLease.claimEpoch}}",
+        "message": "Q017 v3 成本复算完毕，证据引用 {{costRef}}。"
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{costLease.claimToken}}"
+      }
+    },
+    {
+      "id": "reviewLease",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "channel": "quotes/q017",
+        "ready": true,
+        "labels": [
+          "stage=review",
+          "rev=v3"
+        ],
+        "leaseSec": 300,
+        "waitSec": 15
+      },
+      "expect": 200
+    },
+    {
+      "id": "confirm",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/confirm",
+      "body": {
+        "claimEpoch": "{{reviewLease.claimEpoch}}",
+        "prompt": "是否允许将 Q017 v3 报价草稿 {{draftRef}}（摘要 {{digest}}）提交 OA 审批？",
+        "humanOnly": true,
+        "continuationPolicy": "requeue_on_resolve",
+        "idempotencyKey": "q017-v3-confirm-{{digest}}"
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{reviewLease.claimToken}}"
+      }
+    },
+    {
+      "id": "approve",
+      "actor": "财务复核人",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/approve",
+      "body": {
+        "interactionId": "{{confirm.id}}",
+        "note": "准予提交 Q017 v3 进入 OA 审批。"
+      },
+      "expect": 200
+    },
+    {
+      "id": "resumeLease",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "issueId": "{{reviewId}}",
+        "leaseSec": 300
+      },
+      "expect": 200
+    },
+    {
+      "id": "reviewDone",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/claim/complete",
+      "body": {
+        "claimEpoch": "{{resumeLease.claimEpoch}}",
+        "message": "Q017 v3 复核完成，确认记录 {{confirm.id}}，草稿摘要 {{digest}}。等待独立服务提交 OA。"
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{resumeLease.claimToken}}"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "wrongScope",
+      "when": "凭据的显式作用域不允许 post",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels",
+      "body": {
+        "path": "quotes/q017",
+        "visibility": "private",
+        "defaultProjectId": "{{projectId}}"
+      },
+      "expect": 403,
+      "code": "scope_denied",
+      "action": "停止建房，重新核对请求人授权。"
+    },
+    {
+      "id": "outsider",
+      "when": "同公司普通用户有 read 作用域，但不可见此私有频道",
+      "actor": "未入群同事",
+      "method": "GET",
+      "path": "/api/companies/{{companyId}}/channels/members?channel=quotes%2Fq017",
+      "expect": 404,
+      "action": "不可据此认定频道不存在或换用管理员重建。"
+    },
+    {
+      "id": "forbiddenInvite",
+      "when": "已入群的普通成员缺少管理资格",
+      "actor": "财务复核人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/members",
+      "body": {
+        "channel": "quotes/q017",
+        "agent": "@cost"
+      },
+      "expect": 403,
+      "action": "拒绝拉人，重新走授权。"
+    },
+    {
+      "id": "badPost",
+      "when": "凭据仅允许 post，擅自把讨论改为待办",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/channels/posts",
+      "body": {
+        "channel": "quotes/q017",
+        "text": "越权创建待办的测试",
+        "status": "todo"
+      },
+      "expect": 403,
+      "code": "scope_denied",
+      "action": "分开发帖权和建任务权。"
+    },
+    {
+      "id": "replay",
+      "when": "初次批量创建已提交，响应丢失，原样重试",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/issues/batch",
+      "body": {
+        "channel": "quotes/q017",
+        "idempotencyKey": "q017-v3-plan",
+        "tasks": [
+          {
+            "key": "price",
+            "title": "Q017 v3 取价并交成本岗复算",
+            "labels": {
+              "stage": "fetch",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "terms",
+            "title": "Q017 v3 检查付款和履约条款",
+            "labels": {
+              "stage": "terms",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "review",
+            "title": "Q017 v3 汇总复核，申请人工确认",
+            "labels": {
+              "stage": "review",
+              "rev": "v3"
+            },
+            "needs": [
+              "price",
+              "terms"
+            ]
+          }
+        ]
+      },
+      "expect": 200,
+      "action": "核对 idempotentReplay=true 及所有原任务标识。"
+    },
+    {
+      "id": "keyConflict",
+      "when": "同一幂等键变更了合法任务内容",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/issues/batch",
+      "body": {
+        "channel": "quotes/q017",
+        "idempotencyKey": "q017-v3-plan",
+        "tasks": [
+          {
+            "key": "price",
+            "title": "变更后的取价范围",
+            "labels": {
+              "stage": "fetch",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "terms",
+            "title": "Q017 v3 检查付款和履约条款",
+            "labels": {
+              "stage": "terms",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "review",
+            "title": "Q017 v3 汇总复核，申请人工确认",
+            "labels": {
+              "stage": "review",
+              "rev": "v3"
+            },
+            "needs": [
+              "price",
+              "terms"
+            ]
+          }
+        ]
+      },
+      "expect": 409,
+      "code": "idempotency_conflict",
+      "action": "拒绝覆盖，先查原单及版本。"
+    },
+    {
+      "id": "cycle",
+      "when": "新批次中取价反过来依赖复核",
+      "actor": "发起人",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/issues/batch",
+      "body": {
+        "channel": "quotes/q017",
+        "idempotencyKey": "q017-v3-cycle-test",
+        "tasks": [
+          {
+            "key": "price",
+            "title": "Q017 v3 取价并交成本岗复算",
+            "labels": {
+              "stage": "fetch",
+              "rev": "v3"
+            },
+            "needs": [
+              "review"
+            ]
+          },
+          {
+            "key": "terms",
+            "title": "Q017 v3 检查付款和履约条款",
+            "labels": {
+              "stage": "terms",
+              "rev": "v3"
+            }
+          },
+          {
+            "key": "review",
+            "title": "Q017 v3 汇总复核，申请人工确认",
+            "labels": {
+              "stage": "review",
+              "rev": "v3"
+            },
+            "needs": [
+              "price",
+              "terms"
+            ]
+          }
+        ]
+      },
+      "expect": 422,
+      "code": "cyclic_dependencies",
+      "action": "移除循环依赖，禁止拆开绕过。"
+    },
+    {
+      "id": "tooSoon",
+      "when": "复核任务仍为 todo，取价或条款未完成时按 ID 领取",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "issueId": "{{reviewId}}",
+        "leaseSec": 300
+      },
+      "expect": 409,
+      "code": "task_not_claimable",
+      "action": "等待依赖完成并核对证据。"
+    },
+    {
+      "id": "empty",
+      "when": "没有符合过滤条件的就绪任务且等待超时",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/companies/{{companyId}}/tasks/claim",
+      "body": {
+        "channel": "quotes/q017",
+        "ready": true,
+        "labels": [
+          "stage=review",
+          "rev=v3"
+        ],
+        "leaseSec": 300,
+        "waitSec": 15
+      },
+      "expect": 204,
+      "action": "无响应体，退避后再试。"
+    },
+    {
+      "id": "staleStage",
+      "when": "当前阶段仍为 fetch，操作者误传旧条件",
+      "actor": "@price",
+      "method": "POST",
+      "path": "/api/issues/{{priceId}}/handoff",
+      "body": {
+        "claimEpoch": "{{fetchLease.claimEpoch}}",
+        "assignee": "@cost",
+        "status": "todo",
+        "ifLabels": {
+          "stage": "archived",
+          "rev": "v3"
+        },
+        "labels": {
+          "stage": "cost"
+        },
+        "comment": "取价材料引用 {{priceRef}}。请复算同一版本成本。"
+      },
+      "expect": 409,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{fetchLease.claimToken}}"
+      },
+      "code": "label_conflict",
+      "action": "回查当前标签与持有人。"
+    },
+    {
+      "id": "expired",
+      "when": "交接成功后原执行者仍用旧租约续期",
+      "actor": "@price",
+      "method": "POST",
+      "path": "/api/issues/{{priceId}}/claim/renew",
+      "body": {
+        "claimEpoch": "{{fetchLease.claimEpoch}}",
+        "leaseSec": 300
+      },
+      "expect": 409,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{fetchLease.claimToken}}"
+      },
+      "code": "claim_lost",
+      "action": "立即停工，丢弃过期令牌。"
+    },
+    {
+      "id": "release",
+      "when": "取价人持有效租约但主动退出，替代主线的续期",
+      "actor": "@price",
+      "method": "POST",
+      "path": "/api/issues/{{priceId}}/claim/release",
+      "body": {
+        "claimEpoch": "{{fetchLease.claimEpoch}}",
+        "comment": "本机离线，退回任务。"
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{fetchLease.claimToken}}"
+      },
+      "action": "重新领取后方能交接。"
+    },
+    {
+      "id": "fail",
+      "when": "条款资料不可访问，替代主线的完成操作",
+      "actor": "@terms",
+      "method": "POST",
+      "path": "/api/issues/{{termsId}}/claim/fail",
+      "body": {
+        "claimEpoch": "{{termsLease.claimEpoch}}",
+        "reason": "条款原件缺失",
+        "requeue": false
+      },
+      "expect": 200,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{termsLease.claimToken}}"
+      },
+      "action": "阻塞任务，转人工处理，禁止继续复核。"
+    },
+    {
+      "id": "staleResult",
+      "when": "人工通过后已重新领取，但仍用确认前的旧令牌提交结果",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/claim/complete",
+      "body": {
+        "claimEpoch": "{{reviewLease.claimEpoch}}",
+        "message": "旧租约误交"
+      },
+      "expect": 409,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{reviewLease.claimToken}}"
+      },
+      "code": "claim_lost",
+      "action": "丢弃旧结果，核对当前持有人和版本。"
+    },
+    {
+      "id": "missingSchema",
+      "actor": "@terms",
+      "method": "POST",
+      "path": "/api/issues/{{termsId}}/claim/complete",
+      "body": {
+        "claimEpoch": "{{termsLease.claimEpoch}}",
+        "resultSchema": "quoteterms@1",
+        "data": {
+          "revision": "v3",
+          "evidenceRef": "{{termsRef}}"
+        }
+      },
+      "expect": 422,
+      "headers": {
+        "X-Paperclip-Claim-Token": "{{termsLease.claimToken}}"
+      },
+      "when": "条款结果指定了本公司未注册的结构定义",
+      "code": "result_schema_validation_failed",
+      "action": "预先登记并核对结构定义。禁止跳过企业要求的字段校验。"
+    },
+    {
+      "id": "agentApproval",
+      "when": "请求仍待确认，具备 interactions.resolve 的 Agent 尝试代签",
+      "actor": "@check",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/approve",
+      "body": {
+        "interactionId": "{{confirm.id}}",
+        "note": "准予提交 Q017 v3 进入 OA 审批。"
+      },
+      "expect": 403,
+      "code": "human_resolver_required",
+      "action": "转给已授权的财务复核人。"
+    },
+    {
+      "id": "decline",
+      "when": "财务退回，替代主线的通过操作",
+      "actor": "财务复核人",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/reject",
+      "body": {
+        "interactionId": "{{confirm.id}}",
+        "reason": "付款条件需修订。"
+      },
+      "expect": 200,
+      "action": "核对状态 rejected，停止写 OA。变更生成新版本和新确认。"
+    },
+    {
+      "id": "duplicateDecision",
+      "when": "确认已处理，重复提交同一 interactionId",
+      "actor": "财务复核人",
+      "method": "POST",
+      "path": "/api/issues/{{reviewId}}/approve",
+      "body": {
+        "interactionId": "{{confirm.id}}",
+        "note": "准予提交 Q017 v3 进入 OA 审批。"
+      },
+      "expect": 409,
+      "code": "interaction_already_resolved",
+      "action": "回查实际决议，避免重复写入。"
+    },
+    {
+      "id": "noEvents",
+      "when": "凭据限定了动作范围且不含 events.read",
+      "actor": "发起人",
+      "method": "GET",
+      "path": "/api/companies/{{companyId}}/events/stream?channel=quotes%2Fq017&after=evt_0",
+      "expect": 403,
+      "headers": {
+        "Accept": "text/event-stream"
+      },
+      "code": "scope_denied",
+      "action": "修正授权后重连，先回查任务状态。"
+    },
+    {
+      "id": "reconnect",
+      "when": "网络中断后仅带已持久化游标续读",
+      "actor": "发起人",
+      "method": "GET",
+      "path": "/api/companies/{{companyId}}/events/stream?channel=quotes%2Fq017",
+      "expect": 200,
+      "headers": {
+        "Accept": "text/event-stream",
+        "Last-Event-ID": "{{lastEventId}}"
+      },
+      "action": "按事件 ID 去重，以任务与业务台账回查。"
+    }
+  ]
+}

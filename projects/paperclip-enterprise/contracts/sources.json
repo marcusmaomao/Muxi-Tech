@@ -1,0 +1,254 @@
+{
+  "P01": [
+    "路由注册与租约后台任务",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/app.ts#L822-L836"
+  ],
+  "P02": [
+    "执行身份和受托人",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/middleware/auth.ts#L527-L607"
+  ],
+  "P03": [
+    "企业边界与 viewer",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/routes/authz.ts#L212-L277"
+  ],
+  "P04": [
+    "创建与频道成员",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/routes/headless-channels-schemas.ts#L238-L366"
+  ],
+  "P05": [
+    "管理频道的条件",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/headless-channel-admin.ts#L109-L151"
+  ],
+  "P06": [
+    "领取和续租",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/headless-task-queue.ts#L682-L748"
+  ],
+  "P07": [
+    "任务的原子交接",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/headless-task-workflows.ts#L375-L462"
+  ],
+  "P08": [
+    "提问和真人确认",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/headless-events-schedules-interactions.ts#L485-L603"
+  ],
+  "P09": [
+    "事件流游标",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/routes/headless-queues-events.ts#L641-L774"
+  ],
+  "P10": [
+    "工具批准的执行状态与实参",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/tool-approval-execution.ts#L64-L103"
+  ],
+  "P11": [
+    "费用和预算",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/docs/api/costs.md"
+  ],
+  "P12": [
+    "频道数据模型",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/db/src/schema/channels.ts"
+  ],
+  "P13": [
+    "个人聊天的发送边界",
+    "https://docs.paperclip.ing/experimental/agent-chat/"
+  ],
+  "P14": [
+    "自建登录",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/auth/better-auth.ts#L292-L324"
+  ],
+  "P15": [
+    "当前身份能力限制",
+    "https://docs.paperclip.ing/administration/roles-and-permissions/"
+  ],
+  "P16": [
+    "公司角色和默认授权",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/company-member-roles.ts#L4-L90"
+  ],
+  "P17": [
+    "角色与权限路由",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/routes/access.ts#L4656-L4701"
+  ],
+  "P18": [
+    "成员授权全量替换",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/access.ts#L599-L670"
+  ],
+  "P19": [
+    "私有项目成员",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/db/src/schema/project_access_members.ts#L6-L24"
+  ],
+  "P20": [
+    "助手汇报关系",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/db/src/schema/agents.ts#L17-L39"
+  ],
+  "P21": [
+    "归档与回收",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/access.ts#L756-L835"
+  ],
+  "P22": [
+    "代理鉴权决策",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/authorization.ts#L3027-L3058"
+  ],
+  "P23": [
+    "双向指派权限",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/agent-interaction-policy.ts#L99-L112"
+  ],
+  "P24": [
+    "已有频道更新检查",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/headless-channel-write-helpers.ts#L441-L503"
+  ],
+  "P25": [
+    "批量任务校验",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/shared/src/headless/plans.ts#L11-L65"
+  ],
+  "P26": [
+    "命令行运行时",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/docs/adapters/overview.md#L15-L50"
+  ],
+  "P27": [
+    "原生执行器",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/paperclip-runner/README.md#L24-L50"
+  ],
+  "P28": [
+    "公司审批类型",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/shared/src/constants.ts#L874-L889"
+  ],
+  "P29": [
+    "单阶段批准数",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/shared/src/validators/issue.ts#L490-L495"
+  ],
+  "P30": [
+    "下一审批阶段",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/issue-execution-policy.ts#L857-L904"
+  ],
+  "P31": [
+    "确认请求合同",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/packages/shared/src/headless/leases.ts#L216-L239"
+  ],
+  "P32": [
+    "连接器动作默认值",
+    "https://docs.paperclip.ing/connectors/action-permissions/"
+  ],
+  "P33": [
+    "审批需同公司",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/issue-approvals.ts#L30-L40"
+  ],
+  "P34": [
+    "非美元发票限制",
+    "https://docs.paperclip.ing/reference/api/costs/"
+  ],
+  "M01": [
+    "团队与成员表",
+    "https://github.com/paperclipai/paperclip/blob/75980f560e5e500b820bceb531492ccb7bd780f0/packages/db/src/schema/teams.ts#L18-L98"
+  ],
+  "M02": [
+    "团队开关",
+    "https://github.com/paperclipai/paperclip/blob/75980f560e5e500b820bceb531492ccb7bd780f0/ui/src/hooks/useTeamsEnabled.ts#L13-L53"
+  ],
+  "M03": [
+    "团队策略挂钩",
+    "https://github.com/paperclipai/paperclip/blob/75980f560e5e500b820bceb531492ccb7bd780f0/server/src/services/team-policy-hook.ts#L83-L142"
+  ],
+  "I01": [
+    "OIDC 登录",
+    "https://openid.net/specs/openid-connect-core-1_0.html"
+  ],
+  "I02": [
+    "SCIM 目录同步",
+    "https://www.rfc-editor.org/rfc/rfc7644"
+  ],
+  "I03": [
+    "授权原则",
+    "https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html"
+  ],
+  "I04": [
+    "交易授权",
+    "https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html"
+  ],
+  "I05": [
+    "事务发件箱",
+    "https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html"
+  ],
+  "F01": [
+    "下级部门",
+    "https://open.feishu.cn/document/server-docs/contact-v3/department/children"
+  ],
+  "F02": [
+    "直属用户",
+    "https://open.feishu.cn/document/server-docs/contact-v3/user/find_by_department"
+  ],
+  "F03": [
+    "建飞书群",
+    "https://open.feishu.cn/document/server-docs/group/chat/create"
+  ],
+  "F04": [
+    "拉人或机器人",
+    "https://open.feishu.cn/document/server-docs/group/chat-member/create"
+  ],
+  "F05": [
+    "审批流程",
+    "https://open.feishu.cn/document/server-docs/approval-v4/approval-overview"
+  ],
+  "F06": [
+    "订阅定义 SDK",
+    "https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/approval/v4/resource.go#L114-L126"
+  ],
+  "F07": [
+    "创建审批 SDK",
+    "https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/approval/v4/model.go#L6542-L6563"
+  ],
+  "F08": [
+    "查原实例 SDK",
+    "https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/approval/v4/model.go#L16037-L16043"
+  ],
+  "F09": [
+    "审批事件",
+    "https://open.feishu.cn/document/ukTMukTMukTM/uIDO24iM4YjLygjN/event/common-event/approval-instance-event"
+  ],
+  "F10": [
+    "撤回审批",
+    "https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/instance/cancel"
+  ],
+  "F11": [
+    "台账的幂等标识",
+    "https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/bitable/v1/model.go#L10008-L10015"
+  ],
+  "F12": [
+    "台账写查 SDK",
+    "https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/bitable/v1/resource.go#L1121-L1255"
+  ],
+  "F13": [
+    "企业微信审批案例",
+    "https://ioa.cloud.tencent.com/support/225264635085180928/"
+  ],
+  "X01": [
+    "正式版发布说明",
+    "https://github.com/paperclipai/paperclip/releases/tag/v2026.1221.0"
+  ],
+  "X02": [
+    "Paperclip 许可",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/LICENSE"
+  ],
+  "X03": [
+    "SuperHive 协作参考",
+    "https://github.com/wangrongding/SuperHive/blob/v0.9.13/README.zh-CN.md"
+  ],
+  "X04": [
+    "SuperHive 许可",
+    "https://github.com/wangrongding/SuperHive/blob/v0.9.13/LICENSE#L540-L549"
+  ],
+  "X05": [
+    "Headless API",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/docs/api/headless.md"
+  ],
+  "X06": [
+    "原生队列测试样例",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/__tests__/headless-queues-leases-events.test.ts#L331-L718"
+  ],
+  "X07": [
+    "CRM 示例",
+    "https://docs.paperclip.ing/connectors/hubspot/"
+  ],
+  "X08": [
+    "工具网关",
+    "https://github.com/paperclipai/paperclip/blob/f5ed6c430eaae358e0312eaaebfc5c9ea036c9d7/server/src/services/tool-gateway.ts#L11247-L11301"
+  ]
+}

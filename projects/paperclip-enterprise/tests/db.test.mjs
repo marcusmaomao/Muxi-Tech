@@ -1,0 +1,74 @@
+import { before, after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { migrate } from '../src/db/migrate.mjs'
+import { database, tenants } from './database.mjs'
+
+let db
+before(async () => { db = await database() })
+after(async () => { await db?.close() })
+
+test('fresh, repeat, adopt existing schema, reject checksum drift', async () => {
+  const { admin } = db
+  const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
+  const initial = (await history()).rows
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation'])
+  await migrate(admin)
+  assert.deepEqual((await history()).rows, initial)
+  await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='001_enterprise'")
+  await migrate(admin)
+  assert.equal((await history()).rows[0].sha256, initial[0].sha256)
+  assert.equal((await admin.query('SELECT * FROM pcx.tenant')).rowCount, 2)
+  await admin.query("UPDATE public.pcx_schema_migrations SET sha256='bad' WHERE version='001_enterprise'")
+  await assert.rejects(migrate(admin), /Checksum mismatch/)
+  await admin.query("UPDATE public.pcx_schema_migrations SET sha256=$1 WHERE version='001_enterprise'", [initial[0].sha256])
+})
+
+test('login and all tenant roles enforce RLS without inherited login privileges', async () => {
+  const { rows } = await db.admin.query('SELECT * FROM pg_roles WHERE rolname=ANY($1::text[])', [db.roles])
+  assert.equal(rows.length, 9)
+  for (const role of rows) {
+    assert.equal(role.rolsuper, false)
+    assert.equal(role.rolbypassrls, false)
+    assert.equal(role.rolcanlogin, role.rolname === 'pcx_runtime')
+  }
+  await assert.rejects(db.pool.query('SELECT * FROM pcx.person'), { code: '42501' })
+  await assert.rejects(db.tx('t_alpha;reset role', () => {}), /Invalid tenant/)
+})
+
+test('role boundary on 001 and dual role / setting boundary on all 002 tables', async () => {
+  for (const t of tenants) {
+    await db.tx(t, async c => {
+      await c.query("INSERT INTO pcx.person VALUES ($1,'p','issuer','sub')", [t])
+      await c.query("INSERT INTO pcx.org_unit VALUES ($1,'u',null,'unit')", [t])
+      await c.query("INSERT INTO pcx.assignment VALUES ($1,'p','u','review')", [t])
+      await c.query(`INSERT INTO pcx.directory_import_batch VALUES
+        ($1,'batch','hr','1','full','ref','{}','p','ready','tag',true,'{}','{}','[]',false)`, [t])
+      await c.query("INSERT INTO pcx.operation VALUES ($1,'op','trace','succeeded','ref','actor')", [t])
+      await c.query("INSERT INTO pcx.idempotency_record VALUES ($1,'actor','r','k','id','hash',202,'{}','{}')", [t])
+      await c.query("INSERT INTO pcx.registered_manifest VALUES ($1,'ref','{}',repeat('a',64))", [t])
+    })
+    await db.tx(t, c => c.query("INSERT INTO pcx.suspension_version VALUES ($1,'p','1',now(),1,'hr','suspended')", [t]), 'job')
+  }
+  const core = ['person','org_unit','assignment']
+  const added = ['directory_import_batch','operation','idempotency_record','suspension_version','registered_manifest']
+  for (const table of [...core, ...added]) {
+    await db.tx('t_alpha', async c => {
+      assert.deepEqual((await c.query(`SELECT tenant_id FROM pcx.${table}`)).rows, [{ tenant_id: 't_alpha' }])
+      await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+      const result = await c.query(`SELECT tenant_id FROM pcx.${table}`)
+      assert.deepEqual(result.rows, core.includes(table) ? [{ tenant_id: 't_alpha' }] : [])
+    })
+    const update = () => db.tx('t_alpha', c => c.query(
+      `UPDATE pcx.${table} SET tenant_id='t_alpha' WHERE tenant_id='t_beta'`),
+      table === 'suspension_version' ? 'job' : 'dir')
+    if (['operation','idempotency_record','registered_manifest'].includes(table))
+      await assert.rejects(update(), { code: '42501' })
+    else assert.equal((await update()).rowCount, 0)
+    await assert.rejects(db.tx('t_alpha', c => c.query(
+      `INSERT INTO pcx.${table} SELECT * FROM pcx.${table} WHERE false RETURNING *`),
+      'audit'), { code: '42501' })
+  }
+  await assert.rejects(db.tx('t_alpha', c => c.query(
+    "INSERT INTO pcx.operation VALUES ('t_beta','other','t','succeeded','r','a')")), { code: '42501' })
+  await assert.rejects(db.pool.query('SELECT * FROM pcx.operation'), { code: '42501' })
+})

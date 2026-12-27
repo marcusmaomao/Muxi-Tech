@@ -1,0 +1,54 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { sample, invalid } from './sample.mjs'
+import { preflight } from '../src/preflight.mjs'
+import { authenticate, issueTestToken } from '../src/auth.mjs'
+import { mockAdapters } from '../src/adapters.mjs'
+
+const check = (data, day = '2026-12-26') =>
+  preflight(data, 't1', 'hr', { units: [], people: [], jobs: [] }, day)
+
+test('same names, separate grants, inclusive expiry and disabled people', () => {
+  const data = sample()
+  const preview = check(data)
+  assert.deepEqual(preview.issues, [])
+  assert.equal(preview.summary.privilege_increases, 2)
+  assert.deepEqual(check(data, '2027-03-31').diff.jobs, ['J01','J02','J03','J04'])
+  assert.deepEqual(check(data, '2027-04-01').diff.jobs, ['J01','J02','J04'])
+  data.org_unit[0].status = 'disabled'
+  assert.deepEqual(check(data).diff.jobs, [])
+})
+
+for (const [code, change] of [
+  ...invalid,
+  ['mixed_source', d => d.person[0].source = 'other'],
+  ['invalid_date', d => d.assignment[0].valid_from = '2026-02-30'],
+  ['invalid_columns', d => d.person[0].display_name = ' '],
+  ['missing_page', d => d.complete = false],
+  ['empty_table', d => d.assignment = []]
+]) test('preflight reports ' + code, () => {
+  const d = sample()
+  change(d)
+  assert.ok(check(d).issues.some(i => i.code === code && i.row && i.entity && i.reason))
+})
+
+test('signed actor identity and claim validation', () => {
+  const claims = { tenant_id: 't1', kind: 'worker', worker_id: 'hr' }
+  const token = issueTestToken(claims, 'test')
+  assert.equal(token, issueTestToken(claims, 'test'))
+  assert.equal(authenticate('Bearer ' + token, 'test').actor, 'worker:hr')
+  assert.throws(() => authenticate('Bearer ' + token, 'wrong'), { status: 401 })
+  for (const invalid of [{ tenant_id: 'a b' }, { kind: 'employee' }, { worker_id: '' }]) {
+    const bad = issueTestToken({ ...claims, ...invalid }, 'test')
+    assert.throws(() => authenticate('Bearer ' + bad, 'test'), { status: 401 })
+  }
+})
+
+test('mock adapter faults do not record success', async () => {
+  const adapters = mockAdapters(({ system }) => {
+    if (system === 'ledger') throw new Error('offline')
+  })
+  await assert.rejects(adapters.ledger('register', 'ref'), /offline/)
+  assert.equal(adapters.calls.length, 0)
+  assert.equal((await adapters.oa('check', 'ref')).simulated, true)
+})
