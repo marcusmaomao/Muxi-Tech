@@ -10,6 +10,7 @@ export function mockAdapters(fault = () => {}) {
     }
   }
   const paperclip = adapter('paperclip')
+  paperclip.discuss = (channel, message) => paperclip('discussion', channel, { message })
   paperclip.createPrivateChannel = async ref => {
     await paperclip('createPrivateChannel', ref)
     if (!channels.has(ref)) channels.set(ref, new Set())

@@ -237,11 +237,13 @@ export async function writePlan(client, ctx, paperclip) {
   return decide(client, ctx, current, candidates, paperclip)
 }
 
-export async function readRoom(client, ctx) {
-  const { rows } = await client.query(`SELECT r.*,m.owner_id AS member_owner,m.agent_id,m.consent,
-    EXISTS (SELECT 1 FROM pcx.project_member pm WHERE pm.tenant_id=r.tenant_id
+export async function roomRoster(client, ctx) {
+  const { rows } = await client.query(`SELECT r.*,m.owner_id AS member_owner,m.agent_id,m.consent,s.scopes,plan.state AS plan_state,
+    EXISTS (SELECT 1 FROM pcx.project_member pm JOIN pcx.person owner USING (tenant_id,person_id)
+      WHERE pm.tenant_id=r.tenant_id AND owner.active
       AND pm.project_ref=plan.project_ref AND pm.person_id=r.owner_id AND pm.active) AS owner_active,
-    p.active AND coalesce(b.active,m.agent_id IS NULL) AND s.expires_at>now() AND EXISTS (
+    s.selected AND s.decision='accepted' AND p.active AND coalesce(b.active,m.agent_id IS NULL)
+      AND s.expires_at>clock_timestamp() AND EXISTS (
       SELECT 1 FROM pcx.project_member pm WHERE pm.tenant_id=r.tenant_id
         AND pm.project_ref=plan.project_ref AND pm.person_id=m.owner_id AND pm.active) AS effective
     FROM pcx.room r JOIN pcx.room_member m USING (tenant_id,room_id)
@@ -249,12 +251,23 @@ export async function readRoom(client, ctx) {
     JOIN pcx.person p ON p.tenant_id=m.tenant_id AND p.person_id=m.owner_id
     LEFT JOIN pcx.agent_binding b ON b.tenant_id=m.tenant_id AND b.agent_id=m.agent_id
     JOIN pcx.plan_seat s ON s.tenant_id=m.tenant_id AND s.plan_id=m.room_id AND s.seat_id=m.seat_id
-    WHERE r.room_id=$1 AND r.tenant_id=$2 AND r.closed_at IS NULL ORDER BY m.seat_id`, [ctx.resource,ctx.tenant_id])
+    WHERE r.room_id=$1 AND r.tenant_id=$2 ORDER BY m.seat_id`, [ctx.resource,ctx.tenant_id])
+  return rows
+}
+
+export function roomProjection(rows) {
   const room = rows[0]
-  if (!room || (!(room.owner_active && room.owner_id === ctx.person_id) && !rows.some(r => r.member_owner === ctx.person_id &&
-      r.effective && r.consent === 'accepted'))) fail(404, 'room_not_found')
   const active = rows.filter(r => r.effective && r.consent === 'accepted')
   return read({ room_ref: room.room_id, scope_version: room.scope_version, channel_ref: room.channel_ref,
-    state: room.verified_at && room.owner_active && !room.suspended_at && active.length === rows.length ? 'ACTIVE' : 'SUSPENDED',
+    state: room.plan_state === 'ready' && room.verified_at && room.owner_active &&
+      !room.suspended_at && active.length === rows.length ? 'ACTIVE' : 'SUSPENDED',
     subject_refs: active.map(r => r.agent_id ?? r.member_owner) })
+}
+
+export async function readRoom(client, ctx) {
+  const rows = await roomRoster(client, ctx)
+  const room = rows[0]
+  if (!room || room.closed_at || (!(room.owner_active && room.owner_id === ctx.person_id) && !rows.some(r => r.member_owner === ctx.person_id &&
+      r.effective && r.consent === 'accepted'))) fail(404, 'room_not_found')
+  return roomProjection(rows)
 }
