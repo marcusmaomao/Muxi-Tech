@@ -201,6 +201,28 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
 .checkpoint button:last-of-type { color:#9b3423 }
 #boundary-checkpoints { display:grid; gap:10px }
 #checkpoints > .row label { min-width:120px }
+#boundary-rule-panel { margin-top:18px }
+.rule-default { margin:0 0 12px; padding:10px 14px; border-left:3px solid #cc8317; background:#fff6e5; color:#78420a; font-size:14px; font-weight:600; overflow-wrap:anywhere }
+.registry { margin-top:12px; max-height:340px; overflow:auto; border-radius:9px; border:1px solid var(--line) }
+.registry p { text-align:center; margin:16px; font-size:13px }
+.registry table { width:100%; border-collapse:collapse; font-size:13px; text-align:left; font-variant-numeric:tabular-nums }
+.registry th,.registry td { padding:10px 12px; overflow-wrap:anywhere; vertical-align:middle }
+.registry th { position:sticky; top:0; background:#eef4f6; color:#405c6e; white-space:nowrap; font-weight:600 }
+.registry tr + tr { border-top:1px solid var(--line) }
+.registry tbody tr:hover { background:#f6fafb }
+.registry .badge { margin:0; white-space:nowrap }
+.registry-actions { display:flex; gap:6px }
+.registry-actions button { flex:1; white-space:nowrap }
+.registry-actions button.primary { flex:2 }
+.registry button { padding:4px 10px; min-height:31px; font-size:13px; color:var(--teal) }
+.registry button:last-child { color:#9b3423 }
+#boundary-rules th,#boundary-rules td { padding:8px }
+#event-list td:first-child { min-width:105px; color:#546b7b }
+#event-list td:nth-child(2) { min-width:122px; font:12px/1.5 ui-monospace,monospace; color:#546b7b }
+#event-list td:last-child { min-width:160px }
+.studio .ledger-filters { align-items:end }
+.ledger-filters #event-count { align-self:center; margin-left:auto }
+.studio-editor #checkpoint-oa { margin:0 }
 @media(max-width:1250px) {
   .boundary-layout { grid-template-columns:minmax(0,1fr) }
   #boundary-checkpoints { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)) }

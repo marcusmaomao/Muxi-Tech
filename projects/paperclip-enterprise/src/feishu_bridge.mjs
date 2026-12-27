@@ -1,4 +1,5 @@
-import { auditBoundary, denied, inboundPolicies, previewBoundary, scopedPolicies } from './data_boundary.mjs'
+import { auditBoundary, denied, inboundPolicies, loadClassifications, previewBoundary,
+  recordBoundaryEvent, scopedPolicies } from './data_boundary.mjs'
 import { rejectSecrets } from './unified_connectors.mjs'
 import { randomUUID } from 'node:crypto'
 import { fail, field } from './common.mjs'
@@ -196,25 +197,32 @@ export async function syncBridge(client, feishu, room, members, scope, existing,
 }
 
 const sensitive = /^(?:cost_fen|cost|margin|margin_rate|gross_margin|internal_margin|profit|oa_instance|oa_instance_ref|internal_cost)$/i
-function redact(value) {
-  if (Array.isArray(value)) return value.map(redact)
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-    .filter(([name]) => !sensitive.test(name)).map(([name,v]) => [name,redact(v)]))
-  if (typeof value === 'string' && /cost_fen|oa_instance|毛利率|margin|internal_cost|profit/i.test(value))
+function redact(value, removed, parent) {
+  if (Array.isArray(value)) return value.map(item => redact(item,removed,parent))
+  if (value && typeof value === 'object') {
+    const entries = []
+    for (const [name,item] of Object.entries(value)) {
+      if (sensitive.test(name)) removed.add(name)
+      else entries.push([name,redact(item,removed,name)])
+    }
+    return Object.fromEntries(entries)
+  }
+  if (typeof value === 'string' && /cost_fen|oa_instance|毛利率|margin|internal_cost|profit/i.test(value)) {
+    if (parent) removed.add(parent)
     return '[已脱敏]'
+  }
   return value
 }
 
-export function outboundContent(scope, content, config = {}) {
+export function outboundContent(scope, content, config = {}, removed = new Set()) {
   if (scope === 'internal' && config.allow_sensitive_internal_outbound === true) return content
-  return { ...redact(content), redacted:true }
+  return { ...redact(content,removed), redacted:true }
 }
 
-async function outbound(client, feishu, bridge, { message_kind, text, payload = {} }) {
+async function outbound(client, feishu, bridge, data) {
+  const { message_kind,text } = data
   if (!field(message_kind) || typeof text !== 'string' || !text.trim()) fail(422,'invalid_message')
-  const { tenant_id, room_id, chat_id, group_scope, push_paused, sync_status } = bridge
-  const content = { message_kind, text, payload }
-  const data = outboundContent(group_scope,content,feishu)
+  const { tenant_id, room_id, chat_id, push_paused, sync_status } = bridge
   let status = 'failed', attempts = 0, code = 'bridge_not_synced'
   if (push_paused || sync_status === 'drifted_paused') {
     status = 'paused_drift'
@@ -325,12 +333,34 @@ export async function bridgeRequest(client, ctx, feishu) {
     rejectSecrets(meta)
     rejectSecrets(payload,{ redactText:true })
     if (typeof text !== 'string') fail(422,'invalid_message')
-    const preview = previewBoundary({ text,payload },inbound ? inboundPolicies(policies) : policies)
+    // Ordinary incoming discussion stays readable on rooms without an inbound
+    // policy. A sender cannot apply that exception to an outbound message.
+    const explicit_level = inbound ? unconfiguredInboundLevel(policies) : body.explicit_level
+    const classifications = await loadClassifications(client,tenant_id)
+    const preview = previewBoundary({ text,payload,explicit_level,classifications },inbound ? inboundPolicies(policies) : policies)
+    let data
+    if (!inbound) {
+      // The bridge may impose stricter stripping than the tenant registry.
+      // Both the event and any refusal must reflect the final projection.
+      const content = { message_kind:meta.message_kind,text:preview.redacted_text,payload:preview.redacted_payload ?? {} }
+      const removed = new Set()
+      data = outboundContent(bridge.group_scope,content,feishu,removed)
+      if (removed.size) {
+        if (!preview.blocked) preview.decision = 'redact_only'
+        preview.redacted_fields = [...new Set([...preview.redacted_fields,...removed])].sort()
+        preview.redacted_text = data.text
+        preview.redacted_payload = data.payload
+        preview.recipient_preview = { text:data.text,payload:data.payload }
+      }
+      const paused = bridge.push_paused || bridge.sync_status !== 'synced' || !bridge.chat_id
+      await recordBoundaryEvent(client,ctx,{ preview,policies,room_id,channel_type:'feishu',
+        connector_id:bridge.bridge_id,action_taken:paused ? 'blocked' : undefined })
+    }
     if (preview.blocked) return denied(client,ctx,room_id,'DATA_BOUNDARY_BLOCKED',preview)
     if (policies.length || !inbound) await auditBoundary(client,ctx,room_id,preview.decision,
       { detected_level:preview.detected_level })
     if (inbound) return ingest(client,bridge,{ ...body,text:preview.redacted_text })
-    return outbound(client,feishu,bridge,{ ...meta,text:preview.redacted_text,payload:preview.redacted_payload ?? {} })
+    return outbound(client,feishu,bridge,data)
   }
   if (route !== 'approveGuest') fail(404,'route_not_found')
   const { action = 'approve' } = body
@@ -372,6 +402,8 @@ export async function userMappings(client,ctx) {
     throw err
   }
 }
+
+const unconfiguredInboundLevel = policies => policies.length ? undefined : 'L1_PUBLIC'
 
 function pulledText(item) {
   const content = item.body?.content ?? item.text ?? item.content ?? item.body
@@ -416,7 +448,7 @@ async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scop
       item.sender_ref,item.sender_open_id,item.sender_id].find(field)
     const body = pulledText(item)
     if (!field(id) || !field(sender) || !body.trim() || body.includes('\0') || !body.isWellFormed()) continue
-    const preview = previewBoundary({ text:body },policies)
+    const preview = previewBoundary({ text:body,explicit_level:unconfiguredInboundLevel(policies) },policies)
     if (preview.blocked) return denied(client,ctx,room_id,'DATA_BOUNDARY_BLOCKED',preview)
     batch.push({ item,id,sender,body:preview.redacted_text })
   }

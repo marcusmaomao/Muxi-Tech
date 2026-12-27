@@ -21,7 +21,8 @@ export async function idempotent(client, ctx, execute) {
   if (request.cached) return request.cached
   const result = await execute()
   // A policy or quota refusal commits its audit event without reserving the dispatch key.
-  if (result.status === 402 || result.status === 403) return result
+  if (result.status === 402 || result.status === 403 ||
+      (result.status === 409 && result.body.code === 'CHECKPOINT_REQUIRED')) return result
   return saveResponse(client, request, result)
 }
 

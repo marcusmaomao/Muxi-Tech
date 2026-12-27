@@ -234,10 +234,11 @@ test('R8 classifies text and structured fields, strips nested values and keeps a
     ['L3_CONFIDENTIAL',['成本','毛利','底价','进价','返点','内部价','cost_fen','internal_cost','margin_rate','floor_price','oa_instance']],
     ['L4_SECRET_ISOLATED',['凭据','令牌','私钥','密码','Bearer','sk-','app_secret','api_key','private_key','audit_private']]
   ]) for (const term of terms) {
-    assert.equal(previewBoundary({ text:term }).detected_level,level,term)
-    assert.equal(previewBoundary({ payload:{ [term]:1 } }).detected_level,level,term)
+    const explicit_level = level === 'L1_PUBLIC' ? level : undefined
+    assert.equal(previewBoundary({ text:term,explicit_level }).detected_level,level,term)
+    assert.equal(previewBoundary({ payload:{ [term]:1 },explicit_level }).detected_level,level,term)
   }
-  const input = { text:'对外报价单 1280，底价 975；交付周五，凭据示例',
+  const input = { explicit_level:'L1_PUBLIC',text:'对外报价单 1280，底价 975；交付周五，凭据示例',
     payload:{ nested:[{ phone:'hidden',internalNote:'review',cost_fen:975,visible:true }],api_key:'example' } }
   const rule = { max_outbound_level:'L2_INTERNAL',redaction_fields:['PHONE'],block_on_violation:true }
   const result = previewBoundary(input,rule)
@@ -251,7 +252,7 @@ test('R8 classifies text and structured fields, strips nested values and keeps a
   assert.doesNotMatch(JSON.stringify(result),/975|hidden|example|"review"/)
   assert.equal(input.payload.nested[0].cost_fen,975)
   assert.equal(previewBoundary(input,{ ...rule,block_on_violation:false }).decision,'redact_only')
-  assert.equal(previewBoundary({ text:'报价单' },rule).decision,'allow')
+  assert.equal(previewBoundary({ text:'报价单',explicit_level:'L1_PUBLIC' },rule).decision,'allow')
   assert.equal(previewBoundary({ payload:{ margin_rate:20 } },{ max_outbound_level:'L3_CONFIDENTIAL' }).decision,'redact_only')
 })
 
@@ -381,6 +382,159 @@ test('R9 inherited classification enforces the next node ceiling without retaini
   assert.doesNotMatch(JSON.stringify(result.output_preview),/3408|omit/)
   assert.equal(previewNode(node,result.output_preview,[{ ...policy,block_on_violation:true }],
     result.data_level_detected).boundary_decision,'block')
-  assert.equal(previewNode(node,{ public:'公开信息' },[]).boundary_decision,'allow')
+  assert.equal(previewNode(node,{ public:'公开信息' },[],undefined,{ explicit_level:'L1_PUBLIC' }).boundary_decision,'allow')
   assert.equal(previewNode(node,{ text:'凭据示例' },[policy]).boundary_decision,'block')
+})
+
+test('R10 unclassified amounts and business text fail closed even inside nested arrays', async () => {
+  const { previewBoundary } = await import('../src/data_boundary.mjs')
+  for (const input of [
+    { payload:{ amount_x:120000,note:'底价 98000' } },
+    { payload:{ note:'采购单价 98000' } },
+    { payload:{ nested:[{ arbitrary:-120000 },'协议价面议','￥98,000.00'] } },
+    { payload:{ visible:120000 } },{ text:'待签订单' },{ text:'120000' }
+  ]) for (const block_on_violation of [true,false]) {
+    const result = previewBoundary(input,{ max_outbound_level:'L1_PUBLIC',block_on_violation })
+    assert.equal(result.detected_level,'L3_CONFIDENTIAL')
+    assert.equal(result.blocked,block_on_violation)
+    assert.equal(result.decision,block_on_violation ? 'block' : 'redact_only')
+    assert.doesNotMatch(JSON.stringify(result),/120000|98000|底价|采购单价|协议价|98,000|待签订单/)
+  }
+  for (const term of ['采购单价','进价','结算价','底价','成本','毛利','折扣底线']) {
+    const result = previewBoundary({ explicit_level:'L1_PUBLIC',text:term + ' 98000',payload:{ [term]:98000 } })
+    assert.equal(result.detected_level,'L3_CONFIDENTIAL')
+    assert.ok(result.matched_rules.includes('pricing'))
+    assert.doesNotMatch(JSON.stringify(result.recipient_preview),new RegExp(term + '|98000'))
+  }
+})
+
+test('R10 explicit field classifications honor specificity, strategy and the policy ceiling', async () => {
+  const { previewBoundary } = await import('../src/data_boundary.mjs')
+  const payload = { amount_x:24,amount_y:98000,other:'限内部',team_id:40 }
+  const rule = (field_pattern,match_mode,data_level,redaction_strategy) =>
+    ({ field_pattern,match_mode,data_level,redaction_strategy,replacement_text:'[隐藏]' })
+  const classifications = [
+    rule('amount_','prefix','L3_CONFIDENTIAL','placeholder'),
+    rule('^team_','regex','L2_INTERNAL','remove'),
+    rule('other','exact','L2_INTERNAL','mask'),
+    rule('amount_x','exact','L1_PUBLIC','allow')
+  ]
+  const result = previewBoundary({ payload,classifications },{ max_outbound_level:'L1_PUBLIC' })
+  assert.deepEqual(result.redacted_payload,{ amount_x:24,amount_y:'[隐藏]',other:'[已脱敏:L2]' })
+  assert.equal(result.detected_level,'L3_CONFIDENTIAL')
+  assert.deepEqual(result.redacted_fields,['amount_y','other','team_id'])
+  const input = { payload:{ amount_x:24 } }
+  for (const override of [{ explicit_level:'L1_PUBLIC' },{ classifications }]) {
+    const preview = previewBoundary({ ...input,...override })
+    assert.equal(preview.detected_level,'L1_PUBLIC')
+    assert.equal(preview.decision,'allow')
+    assert.deepEqual(preview.recipient_preview.payload,input.payload)
+  }
+  const limited = previewBoundary({ ...input,classifications:[rule('amount_x','exact','L3_CONFIDENTIAL','allow')] },
+    { max_outbound_level:'L1_PUBLIC',block_on_violation:false })
+  assert.doesNotMatch(JSON.stringify(limited.recipient_preview),/24/)
+  const nested = previewBoundary({ payload:{ team_id:[{ data:'凭据示例' }] },classifications })
+  assert.equal(nested.detected_level,'L4_SECRET_ISOLATED')
+  assert.deepEqual(nested.redacted_payload,{})
+})
+
+test('R10 unregistered actions require light confirmation', async () => {
+  const { resolveCheckpointRule } = await import('../src/checkpoints.mjs')
+  const empty = { query:async () => ({ rows:[] }) }
+  assert.deepEqual(await resolveCheckpointRule(empty,'tenant','new_action','internal'),
+    { risk_tier:'G1_LIGHT_CONFIRM',require_oa_approval:false,matched:false })
+})
+
+test('R10 ledger excerpts exclude private data authorized only for the recipient', async () => {
+  const { previewBoundary,recordBoundaryEvent } = await import('../src/data_boundary.mjs')
+  const policies = [{ max_outbound_level:'L3_CONFIDENTIAL' },{ max_outbound_level:'L4_SECRET_ISOLATED' }]
+  const classifications = [{ field_pattern:'account',data_level:'L3_CONFIDENTIAL',redaction_strategy:'allow' }]
+  const preview = previewBoundary({ payload:{ account:'restricted-value' },classifications },policies)
+  assert.equal(preview.recipient_preview.payload.account,'restricted-value')
+  let stored
+  const client = { query:async (sql,values) => {
+    assert.match(sql,/INSERT INTO pcx.outbound_boundary_event/)
+    stored = values
+    return { rows:[{}] }
+  } }
+  const ctx = { tenant_id:'tenant',person_id:'reviewer' }
+  await recordBoundaryEvent(client,ctx,{ preview,policies })
+  assert.doesNotMatch(JSON.stringify(stored),/restricted-value/)
+  assert.deepEqual(stored.slice(5,8),['L3_CONFIDENTIAL','L3_CONFIDENTIAL','passed'])
+  const publicPreview = previewBoundary({ text:'通知'.repeat(200),explicit_level:'L1_PUBLIC' })
+  await recordBoundaryEvent(client,ctx,{ preview:publicPreview,action_taken:'blocked' })
+  assert.equal(stored[7],'blocked')
+  assert.equal(stored[9].length,240)
+})
+
+test('R10 registry regex bounds and workflow continuation preserve safe L2 markers', async () => {
+  const { classificationMatcher,previewBoundary } = await import('../src/data_boundary.mjs')
+  assert.ok(classificationMatcher('^(?:billing|sales)_\\d+$','regex')('sales_12'))
+  for (const pattern of ['(','(a+)+$','^(a)\\1+$','^(?=foo)','^a*a*a*a*a*b$'])
+    assert.throws(() => classificationMatcher(pattern,'regex'),{ status:400 })
+  const first = previewBoundary({ payload:{ note:'内部评审' } })
+  const resumed = previewBoundary(first.recipient_preview,{},first.detected_level)
+  assert.equal(resumed.detected_level,'L2_INTERNAL')
+  assert.equal(resumed.blocked,false)
+  assert.deepEqual(resumed.recipient_preview,first.recipient_preview)
+  assert.equal(previewBoundary({ text:'[已脱敏:L2] 98000' },{},first.detected_level).detected_level,'L3_CONFIDENTIAL')
+})
+
+test('R10 outbound Feishu consults tenant classifications and records exactly one event before delivery', async () => {
+  const { bridgeRequest } = await import('../src/feishu_bridge.mjs')
+  const ctx = { tenant_id:'t1',actor:'worker:bot',kind:'worker',route:'outboundFeishuBridge',resource:'room',
+    body:{ message_kind:'notice',text:'采购单价 98000',payload:{ listed:42 } } }
+  const bridge = { tenant_id:'t1',room_id:'room',bridge_id:'bridge',chat_id:'chat',sync_status:'synced' }
+  const policy = { max_outbound_level:'L1_PUBLIC',block_on_violation:true }
+  const events = [],sends = []
+  const client = { async query(sql,values) {
+    if (sql.includes('FROM pcx.room ')) return { rows:[{}] }
+    if (sql.includes('FROM pcx.feishu_group_bridge')) return { rows:[bridge] }
+    if (sql.includes('FROM pcx.data_boundary_policy')) return { rows:[policy] }
+    if (sql.includes('FROM pcx.data_classification')) return { rows:[
+      { field_pattern:'listed',data_level:'L1_PUBLIC',redaction_strategy:'allow' },
+      { field_pattern:'profit',data_level:'L1_PUBLIC',redaction_strategy:'allow' }
+    ] }
+    if (sql.includes('INSERT INTO pcx.outbound_boundary_event')) events.push(values)
+    else assert.match(sql,/INSERT INTO pcx\.(?:audit_log|feishu_outbox)/)
+    return { rows:[{}] }
+  } }
+  const send = () => bridgeRequest(client,ctx,{ async sendMessage(id,data) {
+    assert.equal(events.length,sends.length + 2)
+    sends.push(data)
+  } })
+  assert.equal((await send()).status,403)
+  assert.equal(sends.length,0)
+  policy.block_on_violation = false
+  assert.equal((await send()).status,201)
+  assert.equal(sends[0].payload.listed,42)
+  assert.doesNotMatch(JSON.stringify([sends,events]),/采购单价|98000/)
+  assert.deepEqual(events.map(row => row[7]),['blocked','redacted'])
+  assert.deepEqual(events[0].slice(2,5),['room','bridge','feishu'])
+  // Feishu retains its mandatory redaction even under a more permissive registry.
+  Object.assign(ctx.body,{ explicit_level:'L1_PUBLIC',text:'通知',payload:{ profit:345 } })
+  assert.equal((await send()).status,201)
+  assert.deepEqual(sends[1].payload,{})
+  assert.equal(events[2][7],'redacted')
+  assert.deepEqual(JSON.parse(events[2][8]),['profit'])
+  assert.doesNotMatch(events[2][9],/345/)
+})
+
+test('R10 explicit higher levels persist and inline business text names appear in the ledger', async () => {
+  const { previewBoundary } = await import('../src/data_boundary.mjs')
+  const input = { payload:{ note:'采购单价 98000' },text:'内部评审',explicit_level:'L4_SECRET_ISOLATED' }
+  const result = previewBoundary(input)
+  assert.equal(result.detected_level,'L4_SECRET_ISOLATED')
+  assert.deepEqual(result.redacted_fields,['note'])
+  assert.doesNotMatch(JSON.stringify(result.recipient_preview),/98000|采购单价/)
+})
+
+test('R10 OA links accept structured quote identifiers and reject contradictory versions', async () => {
+  const { oaLink } = await import('../src/checkpoint_rules.mjs')
+  for (const key of ['evidence_payload','payload','input_payload']) {
+    const { oa_ref } = oaLink({ [key]:{ business_no:'Q-R10',version_no:2 } })
+    assert.equal(oa_ref.oa_business_no,'Q-R10')
+    assert.equal(oa_ref.oa_version_no,2)
+    assert.throws(() => oaLink({ oa_business_no:'Q-R10',oa_version_no:1,[key]:{ version_no:2 } }),{ status:400 })
+  }
 })

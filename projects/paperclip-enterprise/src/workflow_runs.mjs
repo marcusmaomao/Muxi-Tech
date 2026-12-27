@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { fail,field } from './common.mjs'
-import { auditBoundary,previewBoundary,scopedPolicies } from './data_boundary.mjs'
+import { auditBoundary,dataLevel,loadClassifications,previewBoundary,recordBoundaryEvent,scopedPolicies } from './data_boundary.mjs'
+import { effectiveTier,oaLink,oaRequirement,resolveCheckpointRule } from './checkpoint_rules.mjs'
 import { executionBoundary } from './prd_targets.mjs'
 import { object,policy } from './unified_connectors.mjs'
 
@@ -13,7 +14,7 @@ export async function readRuns(c, ctx, id = null, canGovern = false) {
   const { rows } = await c.query(`SELECT r.run_id,r.workflow_id,r.tenant_id,r.room_id,r.status,r.current_step_order,
       r.started_by,r.started_at,r.completed_at,r.updated_at,w.workflow_key,w.display_name,
       (SELECT coalesce(jsonb_agg((CASE WHEN r.room_id IS NULL OR r.started_by=$3 OR $4::boolean
-          THEN to_jsonb(n) ELSE to_jsonb(n) - 'output_preview' END) || jsonb_build_object('checkpoint_status',h.status)
+          THEN to_jsonb(n) ELSE to_jsonb(n) - 'output_preview' END) || jsonb_build_object('checkpoint_status',h.status,'checkpoint_tier',h.risk_tier)
           ORDER BY n.step_order),'[]'::jsonb)
         FROM pcx.workflow_node_run n LEFT JOIN pcx.human_checkpoint h
           ON h.tenant_id=n.tenant_id AND h.checkpoint_id=n.checkpoint_id
@@ -37,32 +38,39 @@ function nodeScopes(node, room) {
 
 // The simulated skill passes only a sanitized object to the next step. A prior
 // classification still applies if a stricter scope is added while waiting.
-export function previewNode(node, payload, policies, priorLevel) {
+function evaluateNode(node, payload, policies, priorLevel, { classifications,explicit_level } = {}) {
   const block_on_violation = !policies.length || policies.some(p => p.block_on_violation)
   const limits = [...policies,{ max_outbound_level:node.max_data_level,block_on_violation,
     redaction_fields:node.connector_id ? policy(node.redaction_policy).strip_fields : [] }]
   if (node.connector_type === 'mcp')
     limits.push({ max_outbound_level:node.mcp_level,block_on_violation })
-  const preview = previewBoundary({ payload },limits,priorLevel)
+  const preview = previewBoundary({ payload,classifications,explicit_level,forStorage:true },limits,priorLevel)
   const blocked = preview.blocked || preview.detected_level === 'L4_SECRET_ISOLATED'
-  return { output_preview:preview.redacted_payload,data_level_detected:preview.detected_level,
+  const result = { output_preview:preview.redacted_payload,data_level_detected:preview.detected_level,
     boundary_decision:blocked ? 'block' : preview.decision === 'allow' ? 'allow' : 'redact' }
+  return { preview,limits,result }
 }
 
-async function pause(c, ctx, run, node, result) {
+export function previewNode(node, payload, policies, priorLevel, options) {
+  return evaluateNode(node,payload,policies,priorLevel,options).result
+}
+
+async function pause(c, ctx, run, node, result, rule) {
   const { workflow_id,workflow_key,run_id,room_id,started_by } = run
   const { node_id,node_key,step_order,skill_key,max_data_level,checkpoint_tier,title } = node
   const evidence = { workflow_id,workflow_key,run_id,node_id,node_key,step_order,skill_key,max_data_level,
     ...result,simulated:true }
   const checkpoint = randomUUID()
+  const link = run.oa_ref ?? { require_oa_approval:false,oa_ref:null }
   const review = checkpoint_tier === 'G2_STRICT_SOD' ? '请由发起人以外的复核人独立核对' : '请核对'
   await c.query(`INSERT INTO pcx.human_checkpoint
     (tenant_id,checkpoint_id,room_id,risk_tier,action_type,reason_summary,evidence_payload,
-      irreversible_impact,rollback_hint,requested_by,status,created_at,updated_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',statement_timestamp(),statement_timestamp())`,
+      irreversible_impact,rollback_hint,requested_by,status,created_at,updated_at,require_oa_approval,oa_ref)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',statement_timestamp(),statement_timestamp(),$11,$12)`,
   [ctx.tenant_id,checkpoint,room_id,checkpoint_tier,'workflow_node:' + node_key,
     '流程暂停在第 ' + step_order + ' 步「' + title + '」。' + review + '脱敏预览和数据范围后再放行。',evidence,
-    '通过后将继续模拟后续步骤，不会向外部系统写入数据。','如需修改，请驳回本次运行，核对后重新发起。',started_by])
+    '通过后将继续模拟后续步骤，不会向外部系统写入数据。','如需修改，请驳回本次运行，核对后重新发起。',started_by,
+    oaRequirement(link,rule,checkpoint_tier),link.oa_ref])
   await auditBoundary(c,{ ...ctx,route:'createCheckpoint' },checkpoint,'pending',{ run_id,node_id,risk_tier:checkpoint_tier })
   return checkpoint
 }
@@ -86,13 +94,23 @@ async function advance(c, ctx, run, payload, after = 0, priorLevel) {
     WHERE n.tenant_id=$1 AND n.workflow_id=$2 AND n.step_order>$3 AND NOT starts_with(n.node_key,$4)
     ORDER BY n.step_order`,[tenant_id,run.workflow_id,after,historyPrefix])
   if (!after && !nodes.length) fail(409,'workflow_has_no_nodes')
+  const classifications = await loadClassifications(c,tenant_id)
   for (const node of nodes) {
     const policies = await scopedPolicies(c,tenant_id,nodeScopes(node,run.room_id))
-    const result = previewNode(node,payload,policies,priorLevel)
+    const { preview,limits,result } = evaluateNode(node,payload,policies,priorLevel,
+      { classifications,explicit_level:run.explicit_level ?? undefined })
     const { data_level_detected,boundary_decision,output_preview } = result
+    const channel_type = node.connector_type ?? 'workflow'
+    if (boundary_decision !== 'allow') await recordBoundaryEvent(c,ctx,{ preview,policies:limits,
+      channel_type,room_id:run.room_id,connector_id:node.connector_id,
+      action_taken:boundary_decision === 'block' ? 'blocked' : 'redacted' })
+    const rule = await resolveCheckpointRule(c,tenant_id,'workflow_node:' + node.node_key,
+      [node.connector_key,channel_type].filter(Boolean))
+    // An explicit workflow tier remains the minimum even if the registry changes.
+    node.checkpoint_tier = effectiveTier(node.checkpoint_tier,rule)
     const status = boundary_decision === 'block' ? 'blocked' :
       node.checkpoint_tier === 'G0_AUTO' ? 'succeeded' : 'waiting_checkpoint'
-    const checkpoint = status === 'waiting_checkpoint' ? await pause(c,ctx,run,node,result) : null
+    const checkpoint = status === 'waiting_checkpoint' ? await pause(c,ctx,run,node,result,rule) : null
     const id = randomUUID()
     await c.query(`INSERT INTO pcx.workflow_node_run
       (tenant_id,node_run_id,run_id,node_id,step_order,status,checkpoint_id,output_preview,
@@ -120,11 +138,13 @@ export async function startRun(c, ctx, workflow) {
   }
   if (workflow.status !== 'active') fail(409,'workflow_not_active')
   object(input_payload)
+  const link = oaLink(body)
+  const level = body.explicit_level === undefined ? null : dataLevel(body.explicit_level)
   // Never persist unfiltered input, including when a run pauses or is blocked.
   const { rows:[run] } = await c.query(`INSERT INTO pcx.workflow_run
-    (tenant_id,run_id,workflow_id,room_id,status,started_by,started_at)
-    VALUES ($1,$2,$3,$4,'running',$5,statement_timestamp()) RETURNING *`,
-  [tenant_id,randomUUID(),workflow.workflow_id,room_id,person_id])
+    (tenant_id,run_id,workflow_id,room_id,status,started_by,started_at,oa_ref,explicit_level)
+    VALUES ($1,$2,$3,$4,'running',$5,statement_timestamp(),$6,$7) RETURNING *`,
+  [tenant_id,randomUUID(),workflow.workflow_id,room_id,person_id,link.require_oa_approval || link.oa_ref ? link : null,level])
   await advance(c,ctx,{ ...run,workflow_key:workflow.workflow_key },input_payload)
   const [saved] = await readRuns(c,ctx,run.run_id)
   return { status:201,body:saved }

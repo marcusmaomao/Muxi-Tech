@@ -1,4 +1,5 @@
 import { createLiveFeishuBridge } from '../src/feishu_bridge.mjs'
+import { channels } from '../src/unified_connectors.mjs'
 import { mockAdapters } from '../src/adapters.mjs'
 import { sample, invalid } from './sample.mjs'
 import { before, after, test, describe } from 'node:test'
@@ -837,7 +838,7 @@ describe('private quote rooms', () => {
       const payload = { cost_fen:12,nested:[{ margin_rate:15,oa_instance:'hidden',gross_margin:1,
         internal_margin:3,profit:9,internal_cost:1,oa_instance_ref:'hidden',safe:'ok' }] }
       const { value: sent } = await request(path + '/feishu-bridge/outbound',201,{ caller:worker,
-        body:{ message_kind:'discussion',text:'cost_fen=12 毛利率15% oa_instance=hidden',payload } })
+        body:{ message_kind:'discussion',explicit_level:'L1_PUBLIC',text:'cost_fen=12 毛利率15% oa_instance=hidden',payload } })
       assert.equal(sent.payload_redacted.redacted,true)
       assert.deepEqual(sent.payload_redacted.payload,{ nested:[{ safe:'ok' }] })
       assert.doesNotMatch(JSON.stringify(sent.payload_redacted),/cost_fen|margin|oa_instance|毛利率|hidden/)
@@ -1526,6 +1527,66 @@ describe('S4 quote approvals', () => {
     await query("UPDATE pcx.room_member SET consent='accepted' WHERE room_id='quote'")
   })
 
+  test('R10 G2 decisions require live mock OA approval and an independent signer', async t => {
+    await submit(18,await draft(18))
+    const ref = (await state(18)).oa_instance_ref
+    const action_type = 'quote_signoff'
+    await request(rulePath,201,{ caller:tenantAdmin,body:{ action_type,risk_tier:'G2_STRICT_SOD',require_oa_approval:true } })
+    const { value:connector } = await r10('/v1/internal/connectors',201,
+      { connector_type:'oa',connector_key:'quote_oa',display_name:'报价审批' })
+    t.after(() => query('DELETE FROM pcx.channel_connector WHERE tenant_id=$1 AND connector_id=$2',[tenant,connector.connector_id]))
+    const { value:tag } = await r10(classifications,201,
+      { field_pattern:'private_amount',data_level:'L3_CONFIDENTIAL',redaction_strategy:'allow' })
+    t.after(() => request(classifications + '/' + tag.classification_id,200,{ caller:tenantAdmin,method:'DELETE' }))
+    const spy = t.mock.method(channels.get('oa'),'dispatch')
+    const dispatch = (amount,status,checkpoint_id) => r10('/v1/internal/connectors/' + connector.connector_id + '/dispatch',
+      status,{ action_type,oa_business_no:'Q-017',oa_version_no:18,oa_instance_ref:ref,checkpoint_id,
+        payload:{ private_amount:amount } })
+    const { value:held } = await dispatch(31012,409)
+    assert.equal(held.checkpoint.oa_approval_status,'pending')
+    assert.doesNotMatch(JSON.stringify(held.checkpoint.evidence_payload.recipient_preview),/31012/)
+    assert.equal((await decideStep(held.checkpoint_id,reviewer,'approve',409)).value.code,'OA_APPROVAL_REQUIRED')
+    assert.equal(spy.mock.callCount(),0)
+    const create = changes => request(checkpoints,201,{ caller:tenantAdmin,body:{ action_type,risk_tier:'G2_STRICT_SOD',
+      reason_summary:'核对审批记录',...changes } })
+    const { value:card } = await create({ oa_business_no:'Q-017',oa_version_no:18,oa_instance_ref:ref,
+      require_oa_approval:false })
+    const status = async id => (await request(checkpoints,200,{ caller:tenantAdmin })).value.checkpoints.find(c => c.checkpoint_id === id)
+    assert.equal(card.require_oa_approval,true)
+    assert.equal(card.oa_approval_status,'pending')
+    await decideStep(card.checkpoint_id,tenantAdmin,'approve',403)
+    const denied = await decideStep(card.checkpoint_id,reviewer,'approve',409)
+    assert.equal(denied.value.code,'OA_APPROVAL_REQUIRED')
+    assert.equal((await status(card.checkpoint_id)).status,'pending')
+    assert.equal((await query("SELECT 1 FROM pcx.audit_log WHERE object_ref=$1 AND outcome='OA_APPROVAL_REQUIRED'",
+      [card.checkpoint_id])).length,1)
+    await event(ref,'r10-sales','qs','sales_lead')
+    assert.equal((await status(card.checkpoint_id)).oa_approval_status,'pending')
+    await event(ref,'r10-finance','qf','finance')
+    assert.equal((await status(card.checkpoint_id)).oa_approval_status,'approved')
+    await decideStep(held.checkpoint_id,reviewer)
+    const { value:changed } = await dispatch(31013,409,held.checkpoint_id)
+    assert.equal(changed.code,'CHECKPOINT_REQUIRED')
+    assert.notEqual(changed.checkpoint_id,held.checkpoint_id)
+    assert.equal(spy.mock.callCount(),0)
+    await decideStep(changed.checkpoint_id,reviewer,'reject')
+    await dispatch(31012,200,held.checkpoint_id)
+    assert.equal(spy.mock.callCount(),1)
+    assert.deepEqual(spy.mock.calls[0].arguments[1],{ private_amount:31012 })
+    const { value:approved } = await decideStep(card.checkpoint_id,reviewer)
+    assert.equal(approved.status,'approved')
+    assert.equal(approved.decided_by,'reviewer')
+    for (const changes of [{},{ oa_business_no:'Q-017',oa_version_no:17,oa_instance_ref:ref }]) {
+      const { value:missing } = await create(changes)
+      assert.equal(missing.oa_approval_status,'missing')
+      assert.equal((await decideStep(missing.checkpoint_id,reviewer,'approve',409)).value.code,'OA_APPROVAL_REQUIRED')
+      await decideStep(missing.checkpoint_id,reviewer,'reject')
+    }
+    const { value:linked } = await create({ action_type:'another_action',oa_instance_ref:ref })
+    assert.equal(linked.oa_approval_status,'approved')
+    await decideStep(linked.checkpoint_id,reviewer)
+  })
+
   test('PCX-R1 cost ledger distinguishes readers and writers before validation', async () => {
     const url = '/v1/internal/cost-ledger'
     const body = { trace_id: 'c',category: 'reported',currency: 'CNY',amount_fen: 1,rmb_fen: 1,is_retry: false }
@@ -1601,7 +1662,8 @@ test('R7 channel registry, secret rejection, mandatory stripping and single disp
   const fields = ['cost_fen','internal_cost','margin_rate','oa_instance']
   assert.deepEqual((await request(url,200,patch)).value.redaction_policy.strip_fields,fields)
   const payload = { text:'hello',nested:[{ cost_fen:1,internal_cost:1,margin_rate:1,oa_instance:'demo',ok:true }] }
-  const send = { caller,key:null,body:{ payload,idempotency_key:'sales-once' } }
+  await registerAuto('connector_dispatch:dingtalk','dingtalk')
+  const send = { caller,key:null,body:{ payload,explicit_level:'L1_PUBLIC',idempotency_key:'sales-once' } }
   for (const [route,options] of [[url,patch],[url + '/test',{ body:{} }],[url + '/dispatch',send]]) {
     await request(route,404,{ ...options,caller:beta })
     await forbidden(route,{ ...options,caller:memberR7 })
@@ -1623,7 +1685,7 @@ test('R7 channel registry, secret rejection, mandatory stripping and single disp
   assert.deepEqual(result.value.payload_sent,{ text:'hello',nested:[{ ok:true }] })
   assert.deepEqual(result.value.redacted_fields,fields)
   assert.equal((await request(url + '/dispatch',200,send)).text,result.text)
-  assert.equal((await request(url + '/dispatch',200,{ caller,key:'sales-once',body:{ payload } })).text,result.text)
+  assert.equal((await request(url + '/dispatch',200,{ caller,key:'sales-once',body:{ payload,explicit_level:'L1_PUBLIC' } })).text,result.text)
   await request(url + '/dispatch',409,{ ...send,body:{ ...send.body,payload:{} } })
   const audit = await auditR7(connector_id)
   assert.deepEqual(audit.map(r => r.operation).sort(),['createConnector','dispatchConnector','testConnector','updateConnector'])
@@ -1636,6 +1698,14 @@ test('R7 channel registry, secret rejection, mandatory stripping and single disp
 })
 
 const boundaries = '/v1/internal/data-boundaries', checkpoints = '/v1/internal/checkpoints'
+const rulePath = '/v1/internal/checkpoint-rules', classifications = boundaries + '/classifications'
+const eventPath = boundaries + '/events'
+const registerAuto = (action_type,channel_scope = '*') => request(rulePath,201,{ caller:tenantAdmin,
+  body:{ action_type,channel_scope,risk_tier:'G0_AUTO' } })
+async function registerAutoSteps(nodes) {
+  for (const node of nodes) if (node.checkpoint_tier === 'G0_AUTO')
+    await registerAuto('workflow_node:' + node.node_key,node.connector_key)
+}
 const boundary = { scope_type:'skill',scope_ref:'quote-export',max_inbound_level:'L3_CONFIDENTIAL',
   max_outbound_level:'L1_PUBLIC',redaction_fields:['phone'],block_on_violation:true }
 const govern = (body,status = 200,caller = managerR7) => request(boundaries,status,{ caller,body,method:'PUT' })
@@ -1654,7 +1724,7 @@ test('R8 governed upsert, tenant filters and preview versus audited enforcement'
   assert.deepEqual((await request(filtered,200,{ caller:beta })).value.policies,[])
   assert.equal((await auditR7(first.policy_id)).length,2)
   const url = boundaries + '/preview'
-  const body = { scope_type:'skill',scope_ref:'quote-export',text:'报价单，成本 831；凭据样例',
+  const body = { scope_type:'skill',scope_ref:'quote-export',explicit_level:'L1_PUBLIC',text:'报价单，成本 831；凭据样例',
     payload:{ rows:[{ phone:'omit',floor_price:831,visible:1 }] } }
   await request(url,404,{ caller:beta,body })
   const preview = (await request(url,200,{ caller:memberR7,body })).value
@@ -1688,6 +1758,7 @@ test('R8 G0/G1/G2 sanitized evidence, live inbox, tenant checks and independent 
     status,{ caller,body:{ decision,decision_note:'checked' } })
   await request(checkpoints,404,{ caller:beta,body:{ ...body,room_id:'r8-demo' } })
   await request(checkpoints,400,{ caller,body:{ ...body,evidence_payload:{ items:[{ audit_private:'example' }] } } })
+  await registerAuto(body.action_type)
   const auto = await create({ requested_by:'other',requested_by_type:'agent' })
   assert.equal(auto.status,'auto_passed')
   assert.equal(auto.requested_by,'reviewer')
@@ -1744,7 +1815,9 @@ test('R8 MCP exact tools, simulated health, secret refusal and enforced outbound
   assert.equal(c.config_safe.max_data_level,'L2_INTERNAL')
   const url = path + '/' + c.connector_id
   assert.ok((await request(url + '/test',200,{ caller,body:{} })).value.simulated)
-  const send = (payload,status = 200,actor = caller) => request(url + '/dispatch',status,{ caller:actor,body:{ payload } })
+  await registerAuto('connector_dispatch:mcp','mcp')
+  const send = (payload,status = 200,actor = caller) => request(url + '/dispatch',status,
+    { caller:actor,body:{ payload,explicit_level:'L1_PUBLIC' } })
   const payload = { tool:'docs.search',arguments:{ query:'报价',cost_fen:734,text:'进价 734',phone:'omit' } }
   await send(payload,404,beta)
   await send(payload,403,memberR7)
@@ -1910,6 +1983,7 @@ test('R9 industry templates create runnable resources once per tenant and preser
     const detail = (await request(url,200,{ caller:outsider })).value
     assert.equal(detail.display_name,'本地流程')
     assert.deepEqual(detail.nodes,first.nodes)
+    await registerAutoSteps(template.nodes)
     const { value:run } = await request(url + '/runs',201,{ caller,body:{} })
     assert.equal(run.simulated_only,true)
     assert.deepEqual(run.node_runs.map(n => n.status),['succeeded','succeeded','waiting_checkpoint'])
@@ -1921,6 +1995,7 @@ test('R9 industry templates create runnable resources once per tenant and preser
 test('R9 all-G0 runs finish synchronously in step order without human intervention', async () => {
   const caller = managerR7
   const nodes = [{ ...step('archive'),step_order:20 },{ ...step('read'),step_order:10 }]
+  await registerAutoSteps(nodes)
   const { value:w } = await request(workflows,201,{ caller,body:flow('auto',nodes) })
   const { value:run } = await request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,body:{} })
   assert.equal(run.status,'completed')
@@ -1935,9 +2010,10 @@ test('R9 approval resumes once, preserving the original requester across G1 and 
   const caller = managerR7, room_id = 'workflow-room'
   await db.tx('t_alpha',c => c.query("INSERT INTO pcx.room VALUES ('t_alpha',$1,'reviewer',$1)",[room_id]),'app')
   const nodes = [step('draft'),step('confirm','G1_LIGHT_CONFIRM'),step('release','G2_STRICT_SOD'),step('finish')]
+  await registerAutoSteps(nodes)
   const { value:w } = await request(workflows,201,{ caller,body:flow('sequence',nodes) })
   const url = workflows + '/' + w.workflow_id
-  const { value:run } = await request(url + '/runs',201,{ caller,body:{ room_id,input_payload:{ note:'跟进材料' } } })
+  const { value:run } = await request(url + '/runs',201,{ caller,body:{ room_id,explicit_level:'L1_PUBLIC',input_payload:{ note:'跟进材料' } } })
   assert.equal(run.workflow_id,w.workflow_id)
   assert.equal(run.status,'waiting_checkpoint')
   assert.equal(run.current_step_order,2)
@@ -2029,7 +2105,7 @@ test('R9 skill policies redact previews and checkpoint evidence or block before 
   const caller = managerR7, node = step('dispatch','G1_LIGHT_CONFIRM')
   const { value:w } = await request(workflows,201,{ caller,body:flow('outbound',[node]) })
   const run = () => request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,
-    body:{ input_payload:{ rows:[{ title:'客户材料',phone:'omit-this',cost_fen:656321,text:'底价 656321' }] } } })
+    body:{ explicit_level:'L1_PUBLIC',input_payload:{ rows:[{ title:'客户材料',phone:'omit-this',cost_fen:656321,text:'底价 656321' }] } } })
   const policy = { ...boundary,scope_ref:node.skill_key }
   await govern({ ...policy,block_on_violation:false })
   const { value:waiting,text } = await run()
@@ -2065,6 +2141,7 @@ test('R9 skill policies redact previews and checkpoint evidence or block before 
 test('R9 resumption checks a newly tightened policy against the original data level', async () => {
   const caller = managerR7
   const nodes = [step('review','G1_LIGHT_CONFIRM'),step('transfer')]
+  await registerAutoSteps(nodes)
   const { value:w } = await request(workflows,201,{ caller,body:flow('policy-change',nodes) })
   const policy = { ...boundary,scope_ref:'transfer' }
   await govern({ ...policy,max_outbound_level:'L3_CONFIDENTIAL' })
@@ -2108,7 +2185,9 @@ test('R9 conflicting mock resource keys never repurpose a live connector or an u
 
 test('R9 replacing a finished definition retains the exact earlier run and executes only the new steps', async () => {
   const caller = managerR7, node = step('intake')
-  const { value:w } = await request(workflows,201,{ caller,body:flow('revisions',[node,step('archive')]) })
+  const nodes = [node,step('archive')]
+  await registerAutoSteps(nodes)
+  const { value:w } = await request(workflows,201,{ caller,body:flow('revisions',nodes) })
   const path = workflows + '/' + w.workflow_id
   const { value:first } = await request(path + '/runs',201,{ caller,body:{} })
   const { value:revised } = await request(path,200,{ caller,method:'PATCH',body:{
@@ -2136,6 +2215,7 @@ test('R9 room, bot, channel and MCP policies all apply to the simulated node', a
     connector_key:'power_library',connector_type:'mcp',display_name:'供电文档',
     config_safe:{ allowed_tools:['docs.lookup'],max_data_level:'L2_INTERNAL' }
   } })
+  await registerAuto('workflow_node:docs.lookup',connector.connector_key)
   const { value:w } = await request(workflows,201,{ caller,body:flow('policy-scopes',[
     { ...step('docs.lookup'),assigned_agent_id:agent.agent_id,connector_id:connector.connector_id }
   ]) })
@@ -2144,7 +2224,7 @@ test('R9 room, bot, channel and MCP policies all apply to the simulated node', a
     ['connector',connector.connector_id,'number'],['mcp',connector.connector_key,'link']
   ]) await govern({ ...boundary,scope_type,scope_ref,max_outbound_level:'L3_CONFIDENTIAL',
     redaction_fields:[field],block_on_violation:false },200,caller)
-  const run = input_payload => request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,body:{ room_id,input_payload } })
+  const run = input_payload => request(workflows + '/' + w.workflow_id + '/runs',201,{ caller,body:{ room_id,explicit_level:'L1_PUBLIC',input_payload } })
   const { value:safe } = await run({ fields:{ contact:1,address:2,number:3,link:4,visible:5 } })
   assert.ok(safe.simulated_only && safe.simulated)
   assert.equal(safe.status,'completed')
@@ -2156,4 +2236,164 @@ test('R9 room, bot, channel and MCP policies all apply to the simulated node', a
   assert.equal(limited.node_runs[0].data_level_detected,'L3_CONFIDENTIAL')
   assert.equal(limited.node_runs[0].boundary_decision,'block')
   assert.doesNotMatch(JSON.stringify(limited.node_runs[0].output_preview),/439/)
+})
+
+const r10 = (path,status = 200,body,caller = tenantAdmin) => request(path,status,{ caller,body })
+const ledger = async params => (await r10(eventPath + '?' + new URLSearchParams(params))).value.events
+
+test('R10 governance registries and event reads reject foreign tenants and insufficient roles', async () => {
+  const tag = { field_pattern:'public_code',data_level:'L1_PUBLIC',redaction_strategy:'allow' }
+  const rule = { action_type:'publish',risk_tier:'G2_STRICT_SOD' }
+  for (const [path,body,id,list] of [[classifications,tag,'classification_id','classifications'],
+    [rulePath,rule,'rule_id','rules']]) {
+    const { value:created } = await r10(path,201,body)
+    const { value:updated } = await r10(path,201,{ ...body,description:'已核对' })
+    assert.equal(updated[id],created[id])
+    assert.equal(updated.description,'已核对')
+    assert.ok((await r10(path)).value[list].some(row => row[id] === created[id]))
+    assert.ok(!(await r10(path,200,undefined,beta)).value[list].some(row => row[id] === created[id]))
+    await r10(path,403,undefined,memberR7)
+    await r10(path,403,body,memberR7)
+    await r10(path + '?tenant_id=t_alpha',404,undefined,beta)
+    await r10(path,404,{ ...body,tenant_id:'t_alpha' },beta)
+    await r10(path,404,{ ...body,[id]:created[id] },beta)
+    const del = (status,caller) => request(path + '/' + created[id],status,{ method:'DELETE',caller })
+    await del(404,beta)
+    await del(403,memberR7)
+    await del(200,tenantAdmin)
+    await del(404,tenantAdmin)
+  }
+  await r10(eventPath + '?tenant_id=t_alpha',404,undefined,beta)
+  await r10(eventPath,403,undefined,memberR7)
+  await r10(classifications,400,{ ...tag,match_mode:'regex',field_pattern:'(' })
+  await r10(rulePath,400,{ ...rule,require_oa_approval:'false' })
+  for (const filter of ['limit=0','action_taken=other','from=invalid','to=2026-02-30'])
+    await r10(eventPath + '?' + filter,400)
+})
+
+test('R10 L1–L4 matrix, registry precedence, strict probes and exactly one sanitized ledger row per decision', async () => {
+  const levels = ['L1_PUBLIC','L2_INTERNAL','L3_CONFIDENTIAL','L4_SECRET_ISOLATED']
+  const channel_type = 'matrix'
+  const run = (body,status = 200) => r10(boundaries + '/preview',status,{ channel_type,record_event:true,...body })
+  await r10(classifications,201,{ field_pattern:'listed',data_level:levels[0],redaction_strategy:'allow' })
+  const inputs = [{ payload:{ listed:123 } },{ text:'内部评审' },{ payload:{ price_x:7365 } },{ text:'凭据样例' }]
+  for (const [rank,input] of inputs.entries()) for (const [max,max_outbound_level] of levels.entries()) {
+    const { value } = await run({ ...input,max_outbound_level,enforce:true },rank > max ? 403 : 200)
+    assert.equal(value.detected_level,levels[rank])
+    assert.equal(value.blocked,rank > max)
+    if (!rank) assert.equal(value.redacted_payload.listed,123)
+    else assert.doesNotMatch(JSON.stringify(value.recipient_preview),/内部评审|7365|凭据样例/)
+  }
+  assert.equal((await ledger({ channel_type })).length,16)
+  const filters = { room_id:'r10-preview',channel_type:'test_channel' }
+  const from = new Date(Date.now() - 1000).toISOString()
+  const probes = [{ amount_x:120000,note:'底价 98000' },{ note:'采购单价 98000' }]
+  for (const payload of probes) for (const block_on_violation of [true,false]) {
+    const before = await ledger(filters)
+    const { value } = await run({ ...filters,payload,block_on_violation,max_outbound_level:levels[0] })
+    assert.equal(value.detected_level,levels[2])
+    assert.equal(value.blocked,block_on_violation)
+    assert.doesNotMatch(JSON.stringify([value.recipient_preview,value.redacted_payload]),/120000|98000|底价|采购单价/)
+    const after = await ledger(filters)
+    assert.equal(after.length,before.length + 1)
+    assert.equal(after[0].action_taken,block_on_violation ? 'blocked' : 'redacted')
+    assert.equal(after[0].max_allowed_level,levels[0])
+    assert.ok(after[0].preview_excerpt.length <= 240)
+    assert.doesNotMatch(after[0].preview_excerpt,/120000|98000|底价|采购单价/)
+  }
+  const to = new Date(Date.now() + 1000).toISOString()
+  assert.equal((await ledger({ ...filters,from,to,action_taken:'redacted' })).length,2)
+  assert.equal((await ledger({ ...filters,action_taken:'blocked',limit:1 })).length,1)
+  assert.equal((await ledger({ ...filters,from:to })).length,0)
+  assert.equal((await ledger({ ...filters,to:from })).length,0)
+  assert.equal((await ledger({ ...filters,room_id:'another' })).length,0)
+  assert.deepEqual((await r10(eventPath + '?channel_type=test_channel',200,undefined,beta)).value.events,[])
+  const { value:untrusted } = await run({ classifications:[{ field_pattern:'amount_x',match_mode:'exact',
+    data_level:levels[0],redaction_strategy:'allow' }],payload:{ amount_x:120000 } })
+  assert.equal(untrusted.detected_level,levels[2])
+})
+
+test('R10 G1 default, exact G2 override and G0 wildcard intercept before the adapter and ledger once', async t => {
+  const connector_type = 'wecom', caller = tenantAdmin
+  const { value:connector } = await r10('/v1/internal/connectors',201,
+    { connector_type,connector_key:'r10-notices',display_name:'通知' })
+  const path = '/v1/internal/connectors/' + connector.connector_id + '/dispatch'
+  const spy = t.mock.method(channels.get(connector_type),'dispatch')
+  const dispatch = (body,status = 409,key) => request(path,status,{ caller,body,key })
+  const body = { payload:{ amount_x:120000,note:'采购单价 98000' } }
+  const events = async () => (await ledger({ channel_type:connector_type })).filter(e => e.connector_id === connector.connector_id)
+  assert.equal((await r10(rulePath)).value.default_unregistered_tier,'G1_LIGHT_CONFIRM')
+  const { value:held } = await dispatch(body,409,'r10-first')
+  assert.equal(held.code,'CHECKPOINT_REQUIRED')
+  assert.equal(held.risk_tier,'G1_LIGHT_CONFIRM')
+  assert.equal(held.dispatched,false)
+  assert.equal(held.dispatch_calls,0)
+  assert.equal(held.checkpoint.status,'pending')
+  assert.equal(held.checkpoint.action_type,'connector_dispatch:wecom')
+  assert.doesNotMatch(JSON.stringify(held.checkpoint.evidence_payload),/120000|98000|采购单价/)
+  assert.deepEqual((await events()).map(e => e.action_taken),['blocked'])
+  assert.equal(spy.mock.callCount(),0)
+  await decideStep(held.checkpoint_id,reviewer)
+  const action_type = 'send_notice'
+  await r10(rulePath,201,{ action_type,risk_tier:'G0_AUTO' })
+  const { value:exact } = await r10(rulePath,201,{ action_type,channel_scope:connector_type,
+    risk_tier:'G2_STRICT_SOD',require_oa_approval:true })
+  const { value:strict } = await dispatch({ ...body,action_type,checkpoint_id:held.checkpoint_id })
+  assert.equal(strict.risk_tier,'G2_STRICT_SOD')
+  assert.equal(strict.require_oa_approval,true)
+  assert.equal(strict.checkpoint.oa_approval_status,'missing')
+  assert.equal(strict.dispatch_calls,0)
+  assert.equal((await decideStep(strict.checkpoint_id,reviewer,'approve',409)).value.code,'OA_APPROVAL_REQUIRED')
+  assert.equal(spy.mock.callCount(),0)
+  assert.equal((await events()).length,2)
+  const approved = { ...body,checkpoint_id:held.checkpoint_id }
+  const sent = await dispatch(approved,200,'r10-first')
+  assert.equal(sent.value.receipt.accepted,true)
+  assert.doesNotMatch(JSON.stringify(spy.mock.calls[0].arguments[1]),/120000|98000|采购单价/)
+  assert.equal((await dispatch(approved,200,'r10-first')).text,sent.text)
+  assert.equal(spy.mock.callCount(),1)
+  assert.deepEqual((await events()).map(e => e.action_taken),['redacted','blocked','blocked'])
+  await request(rulePath + '/' + exact.rule_id,200,{ method:'DELETE',caller })
+  await dispatch({ action_type,payload:{ listed:123 },explicit_level:'L1_PUBLIC' },200)
+  assert.equal((await events())[0].action_taken,'passed')
+  await govern({ ...boundary,scope_type:'connector',scope_ref:connector.connector_id })
+  const blocked = await dispatch({ ...body,action_type },403)
+  assert.equal(blocked.value.code,'DATA_BOUNDARY_BLOCKED')
+  assert.equal(spy.mock.callCount(),2)
+  assert.deepEqual((await events()).map(e => e.action_taken),['blocked','passed','redacted','blocked','blocked'])
+})
+
+test('R10 caller and workflow tiers cannot undercut the rule, and resumed G2 keeps its OA link', async () => {
+  const create = action_type => r10(checkpoints,201,{ action_type,risk_tier:'G0_AUTO',reason_summary:'复核发送范围' })
+  const { value:unregistered } = await create('unregistered_auto')
+  assert.equal(unregistered.risk_tier,'G1_LIGHT_CONFIRM')
+  assert.equal(unregistered.status,'pending')
+  const action_type = 'workflow_node:review_outbound'
+  await r10(rulePath,201,{ action_type,risk_tier:'G2_STRICT_SOD',require_oa_approval:true })
+  const { value:upgraded } = await create(action_type)
+  assert.equal(upgraded.risk_tier,'G2_STRICT_SOD')
+  assert.equal(upgraded.require_oa_approval,true)
+  assert.equal((await decideStep(upgraded.checkpoint_id,reviewer,'approve',409)).value.code,'OA_APPROVAL_REQUIRED')
+  const room_id = 'r10-room'
+  await db.tx('t_alpha',c => c.query("INSERT INTO pcx.room VALUES ('t_alpha',$1,'reviewer',$1)",[room_id]),'app')
+  const { value:w } = await r10(workflows,201,flow('verify-approval',[step('first_review'),step('review_outbound')]))
+  const run = () => r10(workflows + '/' + w.workflow_id + '/runs',201,{ room_id,oa_business_no:'Q-R10',oa_version_no:7,
+    input_payload:{ amount_x:120000,note:'底价 98000' } })
+  const { value:first } = await run()
+  assert.equal(first.status,'waiting_checkpoint')
+  assert.equal(first.node_runs[0].boundary_decision,'redact')
+  const filters = { room_id,channel_type:'workflow' }
+  const events = await ledger(filters)
+  assert.deepEqual(events.map(row => row.action_taken),['redacted'])
+  assert.doesNotMatch(JSON.stringify(events),/120000|98000|底价/)
+  await decideStep(first.node_runs[0].checkpoint_id,reviewer)
+  const pending = (await r10(checkpoints + '?room_id=' + room_id + '&status=pending')).value.checkpoints
+  assert.equal(pending.length,1)
+  assert.equal(pending[0].risk_tier,'G2_STRICT_SOD')
+  assert.deepEqual(pending[0].oa_ref,{ oa_business_no:'Q-R10',oa_version_no:7 })
+  assert.equal((await decideStep(pending[0].checkpoint_id,reviewer,'approve',409)).value.code,'OA_APPROVAL_REQUIRED')
+  assert.equal((await readRun(first.run_id)).status,'waiting_checkpoint')
+  await govern({ ...boundary,scope_type:'room',scope_ref:room_id })
+  assert.equal((await run()).value.status,'blocked')
+  assert.deepEqual((await ledger(filters)).map(row => row.action_taken),['blocked','redacted'])
 })
