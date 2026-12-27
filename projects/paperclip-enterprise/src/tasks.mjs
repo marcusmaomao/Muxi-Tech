@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { digest, fail } from './common.mjs'
+import { recordReceiptMessage } from './collab.mjs'
 import { recordOperation } from './directory.mjs'
 import { roomProjection, roomRoster } from './rooms.mjs'
 
@@ -63,6 +64,13 @@ export async function dispatchOrder(client, ctx) {
     await client.query(`INSERT INTO pcx.task_need(tenant_id,order_ref,task_key,needs_key)
       SELECT $1,$2,$3,unnest($4::text[])`, [tenant_id,order,task.key,task.needs])
   }
+  const assignments = tasks.map(({ key, agent_ref }, i) => ({ task_ref: refs[i], key, agent_ref }))
+  await recordReceiptMessage(client,tenant_id,resource,{
+    client_msg_id: 'receipt:work-order:' + (ctx.key || order),
+    mentions: [...new Set(tasks.map(t => t.agent_ref))],
+    body: `Dispatched ${business_no} v${version_no}: ` + tasks.map(t => t.key + ' → @' + t.agent_ref).join(', '),
+    meta: { order_ref: order, business_no, version_no, tasks: assignments }
+  })
   return recordOperation(client, ctx, order, 'succeeded', 'dispatched',
     { room_id: resource, business_no, version_no, refs })
 }
@@ -136,6 +144,13 @@ export async function handoff(client, ctx) {
       grant_ref,pending,evidence_refs])
   }
   const status = valid ? 'succeeded' : state === 'manual' ? 'manual' : 'failed'
+  if (valid || state === 'manual') await recordReceiptMessage(client,tenant_id,task.room_id,{
+    client_msg_id: 'receipt:handoff:' + resource + ':' + claim_epoch + ':' + (ctx.key || status),
+    mentions: valid ? [receiver_binding] : [seats[0].owner_id],
+    body: valid ? `Handed off ${task.task_key} from ${ctx.worker_id} to @${receiver_binding}` :
+      `Escalated ${task.task_key} to @${seats[0].owner_id} for manual review`,
+    meta: { task_ref: resource, claim_epoch, from_agent: ctx.worker_id, receiver_binding, status, failures }
+  })
   return recordOperation(client, ctx, resource, status, state,
     { claim_epoch, receiver_binding, failures, evidence_digest: digest(evidence_refs) })
 }
