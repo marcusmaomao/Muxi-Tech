@@ -10,16 +10,18 @@ import { getOperation, getDiff, write } from './directory.mjs'
 import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
 import { dispatchOrder, handoff, getTask } from './tasks.mjs'
+import { quote, enqueueEvent, rejectSignature, runApprovalWorker } from './quotes.mjs'
 
+const quoteRoutes = ['previewCase','freeze','submitApproval','cancelApproval','enqueueEvent']
 const taskRoutes = ['dispatch','handoff','getTask']
 const roomWrites = ['proposeRoom','confirmPlan','decideSeat']
 const spec = JSON.parse(readFileSync(new URL('../contracts/openapi.json', import.meta.url)))
 const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
   Object.entries(methods).filter(([, op]) =>
     ['previewDirectory','publishDirectory','getDiff','suspend','getOperation','getPlan','getRoom',
-      ...taskRoutes,...roomWrites].includes(op.operationId)
+      ...taskRoutes,...roomWrites,...quoteRoutes].includes(op.operationId)
   ).map(([method, op]) => ({
-    method: method.toUpperCase(), op, pattern: new RegExp('^' + path.replace(/\{[^}]+\}/, '([^/]+)') + '$')
+    method: method.toUpperCase(), op, pattern: new RegExp('^' + path.replace(/\{[^}]+\}/g, '([^/]+)') + '$')
   })))
 
 function timestamp(s) {
@@ -30,7 +32,7 @@ function timestamp(s) {
 
 async function input(req, op) {
   const task = taskRoutes.includes(op.operationId), room = roomWrites.includes(op.operationId)
-  const limit = task ? 1048576 : room ? 262144 : 32768
+  const limit = task || quoteRoutes.includes(op.operationId) ? 1048576 : room ? 262144 : 32768
   const chunks = []
   let size = 0
   for await (const part of req) {
@@ -46,7 +48,7 @@ async function input(req, op) {
   try {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
   } catch {
-    fail(task || room ? 422 : 400, 'invalid_json')
+    fail(task || room || quoteRoutes.includes(op.operationId) ? 422 : 400, 'invalid_json')
   }
   if (!op.requestBody || !body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'invalid_body')
   const ref = op.requestBody.content['application/json'].schema.$ref
@@ -84,7 +86,13 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   const { op, pattern } = route
   const auth = authenticate(req.headers.authorization, secret)
   if (!op.security.some(s => Object.hasOwn(s, auth.kind))) fail(403, 'forbidden')
-  const id = pattern.exec(path)[1]
+  const isQuote = quoteRoutes.includes(op.operationId)
+  let [,id,number] = pattern.exec(path)
+  if (number) {
+    try { id = decodeURIComponent(id) } catch { fail(422,'invalid_id') }
+    if (!/^[1-9]\d*$/.test(number) || !Number.isSafeInteger(Number(number))) fail(422,'invalid_version')
+    if (Number(number) > 2147483647) fail(404,'quote_not_found')
+  }
   if (id && !field(id)) fail(422, 'invalid_id')
   const body = await input(req, op)
   for (const p of op.parameters) {
@@ -92,15 +100,23 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const ctx = { ...auth, trace_id, body, route: op.operationId, resource: id || body?.external_id || '',
     key: req.headers['idempotency-key'], match: id && body ? req.headers['if-match'] : undefined }
-  const app = req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
+  if (number) Object.assign(ctx,{ business_no: id, version_no: Number(number), resource: JSON.stringify([id,number]) })
+  const app = isQuote || req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
   const roleKind = auth.kind === 'worker' ? 'job' : app ? 'app' : 'dir'
-  return withTenantTx(pool, { tenantId: auth.tenant_id, roleKind }, async client => {
+  const result = await withTenantTx(pool, { tenantId: auth.tenant_id, roleKind }, async client => {
     // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') {
       const active = await client.query('SELECT 1 FROM pcx.person WHERE person_id=$1 AND active', [auth.person_id])
       if (!active.rowCount) fail(403, 'inactive_employee')
     }
+    if (ctx.route === 'enqueueEvent') {
+      if (!await adapters.oa.verifyWebhookSignature(body,req.headers['x-oa-signature']))
+        return rejectSignature(client,ctx)
+      return idempotent(client,ctx,() => enqueueEvent(client,ctx))
+    }
+    if (ctx.route === 'previewCase') return quote(client,ctx)
+    if (isQuote) return idempotent(client,ctx,() => quote(client,ctx))
     if (ctx.route === 'getTask') return getTask(client, ctx)
     if (ctx.route === 'dispatch') return idempotent(client, ctx, () => dispatchOrder(client, ctx))
     if (ctx.route === 'handoff') return idempotent(client, ctx, () => handoff(client, ctx))
@@ -111,6 +127,12 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
     if (ctx.route === 'getDiff') return getDiff(client, ctx)
     return idempotent(client, ctx, () => write(client, ctx))
   })
+  if (result.status === 202 && ['submitApproval','cancelApproval','enqueueEvent'].includes(ctx.route)) {
+    // The intent is committed. A failed delivery stays pending for the next sweep.
+    try { await runApprovalWorker(pool,auth.tenant_id,adapters.oa,body.instance_ref) }
+    catch (error) { console.error('OA delivery pending', trace_id, error.code) }
+  }
+  return result
 }
 
 export function createService(pool, secret, adapters = mockAdapters()) {

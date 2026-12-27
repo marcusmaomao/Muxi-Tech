@@ -11,7 +11,7 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks','005_s4_quotes_approvals'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
@@ -140,4 +140,53 @@ test('S3 forces tenant role and setting on tasks and dependencies', async () => 
   assert.equal((await db.tx('t_alpha', c => c.query(
     "UPDATE pcx.task SET state='manual' WHERE tenant_id='t_beta'"), 'job')).rowCount, 0)
   await assert.rejects(db.tx('t_alpha', c => c.query('SELECT * FROM pcx.task')), { code: '42501' })
+})
+
+test('S4 migration can be adopted again and enforces both tenant boundaries', async () => {
+  const version = '005_s4_quotes_approvals'
+  const checksum = async () => (await db.admin.query(
+    'SELECT sha256 FROM public.pcx_schema_migrations WHERE version=$1', [version])).rows[0].sha256
+  const original = await checksum()
+  await db.admin.query('DELETE FROM public.pcx_schema_migrations WHERE version=$1', [version])
+  await migrate(db.admin)
+  assert.equal(await checksum(), original)
+  const tables = ['quote_draft','approval_state','oa_event_buffer']
+  assert.equal((await db.admin.query(`SELECT 1 FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`, [tables])).rowCount, tables.length)
+  for (const t of tenants) {
+    await db.tx(t, c => c.query("INSERT INTO pcx.person VALUES ($1,'s4','local','s4'),($1,'s5','local','s5')", [t]))
+    await db.tx(t, async c => {
+      await c.query("INSERT INTO pcx.room VALUES ($1,'s4','s4','s4')", [t])
+      await c.query(`INSERT INTO pcx.room_member(tenant_id,room_id,seat_id,person_id,owner_id)
+        VALUES ($1,'s4','s4','s4','s4'),($1,'s4','s5','s5','s5')`, [t])
+      await c.query(`INSERT INTO pcx.case_version VALUES
+        ($1,'Q',1,'register_quote','s4','s4','s5',null,100,80,repeat('a',64),'ref','p',now(),now()+interval '1 day')`, [t])
+      await c.query("INSERT INTO pcx.approval_state(tenant_id,business_no,version_no) VALUES ($1,'Q',1)", [t])
+    }, 'app')
+    await db.admin.query(`INSERT INTO pcx.quote_draft(tenant_id,business_no,version_no,room_id,applicant,sales_id,
+      price_fen,cost_fen,customer_ref,recipient_ref,tax_basis,attachment_versions,policy_version,valid_until,frozen_at)
+      VALUES ($1,'Q',1,'s4','s4','s5',100,80,'c','r','inclusive','{a}','p',now()+interval '1 day',now())`, [t])
+    await db.tx(t, async c => {
+      await c.query("INSERT INTO pcx.inbox VALUES ($1,'oa','e','hash')", [t])
+      await c.query("INSERT INTO pcx.oa_event_buffer(tenant_id,event_id,instance_ref,evidence_ref) VALUES ($1,'e','i','r')", [t])
+    }, 'job')
+  }
+  for (const table of tables) await db.tx('t_alpha', async c => {
+    const read = async () => (await c.query(`SELECT tenant_id FROM pcx.${table}`)).rows
+    assert.deepEqual(await read(), [{ tenant_id: 't_alpha' }])
+    await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+    assert.deepEqual(await read(), [])
+  }, 'audit')
+  for (const kind of ['app','job']) for (const table of ['case_version','quote_draft'])
+    for (const sql of [`UPDATE pcx.${table} SET price_fen=1`,`DELETE FROM pcx.${table}`])
+      await assert.rejects(db.tx('t_alpha', c => c.query(sql), kind), { code: '42501' })
+  for (const table of ['case_version','quote_draft']) {
+    await assert.rejects(db.admin.query(`UPDATE pcx.${table} SET price_fen=1`), { code: '23514' })
+    await assert.rejects(db.admin.query(`DELETE FROM pcx.${table}`), { code: '23514' })
+  }
+  await assert.rejects(db.tx('t_alpha', c => c.query(
+    "UPDATE pcx.approval_state SET state='APPROVED'"), 'app'), { code: '23514' })
+  await assert.rejects(db.tx('t_alpha', c => c.query(
+    "INSERT INTO pcx.oa_event_buffer(tenant_id,event_id,instance_ref,evidence_ref) VALUES ('t_beta','x','i','r')"),
+    'job'), { code: '42501' })
 })

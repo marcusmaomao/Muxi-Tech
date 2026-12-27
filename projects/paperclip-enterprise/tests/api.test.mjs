@@ -48,12 +48,13 @@ for name,body in responses:
 `], { input: JSON.stringify([spec.components.schemas, responses]) })
 })
 
-async function request(path, status, { caller = owner, body, key = `request-${++sequence}`, etag } = {}) {
+async function request(path, status, { caller = owner, body, key = `request-${++sequence}`, etag, hmacVal } = {}) {
   const method = body === undefined ? 'GET' : 'POST'
   const headers = { 'Content-Type': 'application/json' }
   if (caller) headers.Authorization = 'Bearer ' + caller
   if (key && body) headers['Idempotency-Key'] = key
   if (etag) headers['If-Match'] = etag
+  if (hmacVal) headers['X-OA-Signature'] = hmacVal
   const res = await fetch(base + path, { method, headers, body: JSON.stringify(body) })
   const text = await res.text()
   const value = JSON.parse(text)
@@ -61,7 +62,7 @@ async function request(path, status, { caller = owner, body, key = `request-${++
   if (path === '/healthz') assert.deepEqual(value, { status: 'ok', db: 'ok' })
   else {
     const template = Object.keys(spec.paths).find(p =>
-      new RegExp('^' + p.replace(/\{[^}]+\}/, '[^/]+') + '$').test(path))
+      new RegExp('^' + p.replace(/\{[^}]+\}/g, '[^/]+') + '$').test(path))
     const schema = spec.paths[template][method.toLowerCase()].responses[res.status].content['application/json'].schema
     responses.push([schema.$ref.split('/').at(-1), value])
     if (res.status === 200) assert.match(tag, /^"[^"]+"$/)
@@ -514,5 +515,190 @@ describe('private quote rooms', () => {
     await second.decide('fin','accept',403)
     await second.decide('tech','accept',422)
     assert.equal((await propose('Q-after')).seats.fin, undefined)
+  })
+})
+
+describe('S4 quote approvals', () => {
+  const tenant = 't_alpha', action = 'register_quote', caller = employee('qa')
+  const path = v => '/v1/cases/Q-017/versions/' + v
+  const events = '/v1/internal/oa-events'
+  const query = async (sql, args = []) => (await db.admin.query(sql, args)).rows
+  const state = async v => (await query('SELECT * FROM pcx.approval_state WHERE version_no=$1', [v]))[0]
+  const preview = v => request(path(v) + '/preview', 200, { caller })
+  const poll = async (op, actor = caller) => {
+    const result = await request(op.value.read_path, 200, { caller: actor })
+    assert.equal(result.value.operation_id, op.value.operation_id)
+  }
+
+  before(async () => {
+    await db.tx(tenant, async c => {
+      await c.query("INSERT INTO pcx.org_unit VALUES ('t_alpha','quotes',null,'Quotes')")
+      for (const id of ['qa','qs','qf','qx']) await c.query("INSERT INTO pcx.person VALUES ('t_alpha',$1,'quotes',$1)", [id])
+      await c.query(`INSERT INTO pcx.assignment VALUES ('t_alpha','qs','quotes','sales_lead'),
+        ('t_alpha','qs','quotes','finance'),('t_alpha','qf','quotes','finance')`)
+      await c.query("INSERT INTO pcx.agent_binding VALUES ('t_alpha','bot','qs','external')")
+    })
+    await db.tx(tenant, async c => {
+      await c.query("INSERT INTO pcx.room VALUES ('t_alpha','quote','qa','quote')")
+      for (const id of ['qa','qs','qf','qx']) await c.query(`INSERT INTO pcx.room_member
+        (tenant_id,room_id,seat_id,person_id,owner_id,consent,decided_by,decided_at)
+        VALUES ('t_alpha','quote',$1,$1,$1,'accepted',$1,now())`, [id])
+    }, 'app')
+  })
+
+  async function draft(v, price = 12600000, cost = 10710000, finance = 'qf', sales = 'qs', seconds = 3600) {
+    await query(`INSERT INTO pcx.quote_draft(tenant_id,business_no,version_no,room_id,applicant,sales_id,finance_id,
+      price_fen,cost_fen,customer_ref,recipient_ref,tax_basis,attachment_versions,policy_version,valid_until)
+      VALUES ('t_alpha','Q-017',$1,'quote','qa',$2,$3,$4,$5,'customer','ledger','exclusive','{terms,cost}','p',
+        clock_timestamp()+$6*interval '1 second')`, [v,sales,finance,price,cost,seconds])
+    const { value, tag } = await preview(v)
+    const { business_no, version_no, required_roles, valid_until, ...fields } = value
+    assert.equal(version_no, v)
+    return { caller, etag: tag, body: { action, ...fields }, roles: required_roles }
+  }
+
+  async function submit(v, options) {
+    const frozen = await request(path(v) + '/freeze', 202, options)
+    await poll(frozen)
+    const body = { action, snapshot_digest: options.body.preview_digest }
+    const url = path(v) + '/applications'
+    await request(url, 412, { caller, body, etag: options.etag })
+    await request(url, 412, { caller, body: { ...body, snapshot_digest: 'x' }, etag: frozen.tag })
+    const op = await request(url, 202, { caller, body, etag: frozen.tag })
+    await poll(op)
+    return { caller, body, etag: op.tag }
+  }
+
+  async function event(instance_ref, event_id, person_id, role_code, verdict = 'approve', actor_type = 'human') {
+    const body = { instance_ref, event_id, connector_ref: 'oa', evidence_ref: 'ref', received_at: new Date().toISOString() }
+    adapters.oa.addNode(instance_ref, { event_id, person_id, role_code, verdict, actor_type })
+    const options = { caller: worker, body, hmacVal: adapters.oa.signWebhook(body) }
+    const op = await request(events, 202, options)
+    await poll(op, worker)
+    return options
+  }
+
+  test('closed inputs, exact margin, independent active signers and access', async () => {
+    const opts = await draft(1, 10000000, 8200000, null)
+    assert.deepEqual(opts.roles, ['sales_lead'])
+    const url = path(1) + '/freeze'
+    await request(path(1) + '/preview', 403, { caller: employee('qx') })
+    await request(path(1) + '/preview', 403, { caller: worker })
+    await request(path(1) + '/preview', 404, { caller: beta })
+    await request(url, 404, { ...opts, caller: beta })
+    await request(url, 422, { ...opts, key: null })
+    await request(url, 422, { ...opts, etag: null })
+    for (const change of [{ tenant_id: tenant }, { price_fen: 0 }, { price_fen: -1 }, { price_fen: 1.2 },
+      { cost_fen: -1 }, { cost_fen: 0.1 }, { attachment_versions: [] }, { attachment_versions: undefined }])
+      await request(url, 422, { ...opts, body: { ...opts.body, ...change } })
+    for (const change of [{ price_fen: 1 }, { preview_digest: 'x' }, { customer_ref: 'x' }, { attachment_versions: ['x'] }])
+      await request(url, 412, { ...opts, body: { ...opts.body, ...change } })
+    await request(url, 412, { ...opts, etag: 'x' })
+    await request(url, 202, opts)
+    const low = await draft(2, 10000000, 8200001, null)
+    assert.deepEqual(low.roles, ['sales_lead','finance'])
+    await request(path(2) + '/freeze', 422, low)
+    for (const [v, f, s] of [[20,'qs','qs'],[21,'qa','qs'],[22,'qf','qa'],[23,'qx','qs']])
+      await request(path(v) + '/freeze', 422, await draft(v, 100, 90, f, s))
+  })
+
+  test('lost OA response, buffered callback, duplicate, SoD and immutable approval', async () => {
+    const opts = await draft(3)
+    assert.deepEqual(opts.roles, ['sales_lead','finance'])
+    opts.key = 'f1'
+    adapters.oa.dropNextResponse = true
+    await submit(3, opts)
+    const url = path(3) + '/freeze'
+    await request(url, 202, opts)
+    await request(url, 409, { ...opts, body: { ...opts.body, cost_fen: 1 } })
+    await request(url, 409, { ...opts, key: 'f2', etag: (await preview(3)).tag })
+    const pending = await state(3)
+    assert.equal(pending.oa_instance_ref, null)
+    assert.equal((await query("SELECT * FROM pcx.outbox WHERE command='create_approval' AND sent_at IS NULL")).length, 1)
+    const ref = (await adapters.oa.findByRequestNo(pending.oa_request_no)).instance_ref
+    const body = { instance_ref: ref, event_id: 'bad', connector_ref: 'oa', evidence_ref: 'ref', received_at: new Date().toISOString() }
+    await request(events, 403, { caller, body })
+    await request(events, 401, { caller: worker, body, hmacVal: 'bad' })
+    await request(events, 401, { caller: worker, body })
+    assert.equal((await query("SELECT * FROM pcx.inbox WHERE event_id='bad'")).length, 0)
+    assert.equal((await query("SELECT * FROM pcx.audit_log WHERE outcome='invalid_signature'")).length, 2)
+    const early = await event(ref, 'e1', 'qs', 'sales_lead')
+    assert.equal((await query('SELECT * FROM pcx.vote')).length, 0)
+    const { runApprovalWorker } = await import('../src/quotes.mjs')
+    const start = adapters.calls.length
+    await runApprovalWorker(db.pool, tenant, adapters.oa)
+    assert.equal(adapters.calls[start].action, 'findByRequestNo')
+    assert.equal(adapters.calls.filter(c => c.action === 'createApproval').length, 1)
+    assert.equal((await state(3)).oa_instance_ref, ref)
+    await request(events, 202, early)
+    assert.equal((await query("SELECT * FROM pcx.inbox WHERE event_id='e1'")).length, 1)
+    assert.equal((await query("SELECT attempts FROM pcx.outbox WHERE version_no=3"))[0].attempts, 2)
+    await event(ref, 'e2', 'qa', 'finance')
+    await event(ref, 'e3', 'qf', 'finance', 'approve', 'agent')
+    await event(ref, 'e4', 'qs', 'finance')
+    await event(ref, 'e5', 'bot', 'finance')
+    assert.equal((await query("SELECT * FROM pcx.audit_log WHERE operation='rejectVote'")).length, 4)
+    assert.equal((await query('SELECT * FROM pcx.vote')).length, 1)
+    assert.equal((await state(3)).state, 'SUBMITTED')
+    await event(ref, 'e6', 'qf', 'finance')
+    await event(ref, 'e7', 'qs', 'sales_lead', 'reject')
+    assert.equal((await state(3)).state, 'APPROVED')
+    const old = await state(3)
+    const approved = await query('SELECT * FROM pcx.approval WHERE version_no=3')
+    await submit(4, await draft(4, 13000000))
+    assert.deepEqual(await state(3), old)
+    assert.deepEqual(await query('SELECT * FROM pcx.approval WHERE version_no=3'), approved)
+    await request(path(3) + '/cancellations', 409, { caller, etag: (await preview(3)).tag,
+      body: { action, snapshot_digest: opts.body.preview_digest } })
+    assert.equal((await query('SELECT price_fen FROM pcx.case_version WHERE version_no=3'))[0].price_fen, '12600000')
+  })
+
+  for (const [v, verdict] of [[5,'reject'],[6,'conditional']]) test(verdict + ' returns the frozen version', async () => {
+    const opts = await draft(v)
+    await submit(v, opts)
+    const ref = (await state(v)).oa_instance_ref
+    await event(ref, 'r' + v, 'qs', 'sales_lead', verdict)
+    await event(ref, 'l' + v, 'qf', 'finance')
+    assert.equal((await state(v)).state, 'RETURNED')
+    await request(path(v) + '/freeze', 409, { ...opts, etag: (await preview(v)).tag })
+  })
+
+  test('withdrawal and expiration block late votes', async () => {
+    const opts = await submit(7, await draft(7))
+    const url = path(7) + '/cancellations'
+    await request(url, 412, { ...opts, etag: 'x' })
+    await request(url, 412, { ...opts, body: { ...opts.body, snapshot_digest: 'x' } })
+    await request(url, 404, { ...opts, caller: beta })
+    await poll(await request(url, 202, opts))
+    await event((await state(7)).oa_instance_ref, 'c1', 'qs', 'sales_lead')
+    assert.equal((await state(7)).state, 'CANCELLED')
+    assert.ok(adapters.calls.some(c => c.action === 'cancelApproval'))
+    await submit(8, await draft(8, 100, 82, null, 'qs', 2))
+    await query('SELECT pg_sleep(2)')
+    await event((await state(8)).oa_instance_ref, 'c2', 'qs', 'sales_lead')
+    assert.equal((await state(8)).state, 'EXPIRED')
+    assert.equal((await query('SELECT * FROM pcx.vote WHERE version_no IN (7,8)')).length, 0)
+    assert.equal((await query('SELECT * FROM pcx.approval WHERE version_no IN (5,6,7,8) AND invalidated_at IS NOT NULL')).length, 4)
+  })
+
+  test('live grants, optional finance and a single signer at exactly 18 percent', async () => {
+    const opts = await draft(9, 100, 82, 'qf')
+    assert.deepEqual(opts.roles, ['sales_lead','finance'])
+    await submit(9, opts)
+    const ref = (await state(9)).oa_instance_ref
+    await query("UPDATE pcx.person SET active=false WHERE person_id='qf'")
+    await event(ref, 'i1', 'qf', 'finance')
+    await query("UPDATE pcx.person SET active=true WHERE person_id='qf'")
+    await query("UPDATE pcx.assignment SET valid_to=clock_timestamp() WHERE person_id='qf'")
+    await event(ref, 'i2', 'qf', 'finance')
+    assert.equal((await query('SELECT * FROM pcx.vote WHERE version_no=9')).length, 0)
+    assert.equal((await state(9)).state, 'SUBMITTED')
+    const next = await draft(10, 100, 82, null)
+    const body = { action, snapshot_digest: next.body.preview_digest }
+    await request(path(10) + '/applications', 404, { caller, body, etag: next.etag })
+    await submit(10, next)
+    await event((await state(10)).oa_instance_ref, 'i3', 'qs', 'sales_lead')
+    assert.equal((await state(10)).state, 'APPROVED')
+    await request(path(10) + '/applications', 409, { caller, body, etag: (await preview(10)).tag })
   })
 })
