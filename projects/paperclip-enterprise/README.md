@@ -1,10 +1,10 @@
-# Paperclip 企业协作中控台 · PCX-S2
+# Paperclip 企业协作中控台 · PCX-S3
 
 Slice 1 implements the five directory and operation endpoints numbered 1–4 and 18 in the frozen [OpenAPI contract](contracts/openapi.json). Slice 2 adds room planning, confirmation, consent and room reads at endpoints 5–8 and 19. Run commands from this directory with Node.js 22 or 24.
 
 ## Database and simulation boundary
 
-PostgreSQL 16 is real. The HTTP service checks that its login is `pcx_runtime` with `NOSUPERUSER NOBYPASSRLS NOINHERIT`. A transaction selects a tenant role and sets `app.tenant_id` locally. The 15 DevKit tables enforce role-based RLS. All eight S1 and S2 tables additionally require the matching tenant setting. Never give end users runtime credentials. The service is trusted to choose the role from the verified token.
+PostgreSQL 16 is real. The HTTP service checks that its login is `pcx_runtime` with `NOSUPERUSER NOBYPASSRLS NOINHERIT`. A transaction selects a tenant role and sets `app.tenant_id` locally. The 15 DevKit tables enforce role-based RLS. All ten S1–S3 tables additionally require the matching tenant setting. Never give end users runtime credentials. The service is trusted to choose the role from the verified token.
 
 Paperclip, OA and the external ledger are fault-injectable mock adapters in [src/adapters.mjs](src/adapters.mjs). Pass a callback that throws to `mockAdapters` to simulate a failure. These routes make no external calls. Signed test tokens simulate employee login and worker authentication, including the worker mTLS boundary. This slice provides no production authentication, live HR sync or external approvals.
 
@@ -47,7 +47,7 @@ Keep the generated credentials for subsequent use. Check `GET /healthz` on the c
 | `PCX_AUTH_SECRET` | Shared HMAC secret. Omission generates a random process-local key suitable for in-process tests only. |
 | `PORT`, `PYTHON_BIN` | Default to 3000 and `python3`. |
 
-Migration 001 owns its transaction. The runner serializes migrations, checks recorded hashes and adopts an unrecorded existing schema only after checking all 15 core tables and forced RLS. Migrations 002 and 003 each commit with their own history record. An existing tenant needs provisioning to receive the new grants.
+Migration 001 owns its transaction. The runner serializes migrations, checks recorded hashes and adopts an unrecorded existing schema only after checking all 15 core tables and forced RLS. Migrations 002, 003 and 004 each commit with their own history record. An existing tenant needs provisioning to receive the new grants.
 
 ## Try an import
 
@@ -95,3 +95,13 @@ Provision existing tenants again after migration 003. The directory role manages
 4. Inject `mockAdapters(callback)` as the third argument to `createService`. Throw on `addMember` by member reference or one-based index. The operation reference identifies the failed stage and compensation outcome. Its ID matches the audit event. Replaying the same request returns that operation. To retry after compensation, read the new plan ETag and repeat the acceptance with a new idempotency key. The original grants and expiry remain in force. A `manual` status requires checking the channel for incomplete cleanup.
 
 Channel membership lives in memory for the lifetime of the mock adapter. The database stores verified membership and audit evidence. External effects and PostgreSQL commits are separate.
+
+## Work orders and handoff
+
+Migration `004_s3_tasks.sql` adds `pcx.task`, `pcx.task_need` and generation-specific handoff details in `pcx.delegation`. Reprovision each existing tenant to apply the S3 grants. Both writes require an idempotency key and the current resource ETag in `If-Match`. Follow the operation's `read_path` as the submitting actor.
+
+- **9 · POST /v1/rooms/{roomId}/work-orders** — Only the active room owner can dispatch. Discussion and mentions have no dispatch side effects. Use accepted agents with `technical.read`, unique batch keys and acyclic, batch-local `needs`. Input suffixes such as `-v3` must match the business version. This simulation incurs no spend. Up to three active or draft tasks reserve slots per room, including dependent tasks. The operation's `resource_ref` identifies the first task. Append `.2` or `.3` for subsequent tasks in request order.
+- **20 · GET /v1/tasks/{taskId}** — The signed worker's `worker_id` is the assigned agent binding ID. The projection includes only the current generation's evidence. Each read rechecks live room membership and consent.
+- **10 · POST /v1/tasks/{taskId}/handoff** — Supply the current `claim_epoch` within the five-minute lease. All prerequisites must be handed off. The receiver needs independent read consent. The service records `grant_ref` for audit. Each successful handoff releases the dispatch slot, advances the epoch and starts a fresh lease. Cycles and a third hop are blocked. Lease renewal is outside these endpoints.
+
+Offline evidence accepts `source:document-3`, `citation:document-3#section` or an exact versioned task input such as `price-v3`. This checks reference syntax and input membership locally without fetching documents. Any uncited item leaves a draft with a failed operation. The fourth distinct evidence failure puts the task and operation in `manual` and stops automatic handoff.

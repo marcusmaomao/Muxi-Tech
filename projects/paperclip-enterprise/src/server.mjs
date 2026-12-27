@@ -9,12 +9,15 @@ import { idempotent } from './idempotency.mjs'
 import { getOperation, getDiff, write } from './directory.mjs'
 import { mockAdapters } from './adapters.mjs'
 import { readRoom, readPlan, writePlan } from './rooms.mjs'
+import { dispatchOrder, handoff, getTask } from './tasks.mjs'
 
+const taskRoutes = ['dispatch','handoff','getTask']
 const roomWrites = ['proposeRoom','confirmPlan','decideSeat']
 const spec = JSON.parse(readFileSync(new URL('../contracts/openapi.json', import.meta.url)))
 const routes = Object.entries(spec.paths).flatMap(([path, methods]) =>
   Object.entries(methods).filter(([, op]) =>
-    ['previewDirectory','publishDirectory','getDiff','suspend','getOperation','getPlan','getRoom',...roomWrites].includes(op.operationId)
+    ['previewDirectory','publishDirectory','getDiff','suspend','getOperation','getPlan','getRoom',
+      ...taskRoutes,...roomWrites].includes(op.operationId)
   ).map(([method, op]) => ({
     method: method.toUpperCase(), op, pattern: new RegExp('^' + path.replace(/\{[^}]+\}/, '([^/]+)') + '$')
   })))
@@ -26,11 +29,13 @@ function timestamp(s) {
 }
 
 async function input(req, op) {
+  const task = taskRoutes.includes(op.operationId), room = roomWrites.includes(op.operationId)
+  const limit = task ? 1048576 : room ? 262144 : 32768
   const chunks = []
   let size = 0
   for await (const part of req) {
     size += part.length
-    if (size > (roomWrites.includes(op.operationId) ? 262144 : 32768)) fail(422, 'body_too_large')
+    if (size > limit) fail(422, 'body_too_large')
     chunks.push(part)
   }
   if (!size) {
@@ -41,7 +46,7 @@ async function input(req, op) {
   try {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
   } catch {
-    fail(roomWrites.includes(op.operationId) ? 422 : 400, 'invalid_json')
+    fail(task || room ? 422 : 400, 'invalid_json')
   }
   if (!op.requestBody || !body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'invalid_body')
   const ref = op.requestBody.content['application/json'].schema.$ref
@@ -55,6 +60,9 @@ async function input(req, op) {
 }
 
 function validInput(rule, value) {
+  if (rule.type === 'object') return value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === rule.required.length &&
+    rule.required.every(name => validInput(rule.properties[name], value[name]))
   if (rule.type === 'array') return Array.isArray(value) && value.length >= rule.minItems &&
     value.length <= rule.maxItems && new Set(value).size === value.length &&
     value.every(item => validInput(rule.items, item))
@@ -84,14 +92,18 @@ async function dispatch(req, pool, secret, trace_id, adapters) {
   }
   const ctx = { ...auth, trace_id, body, route: op.operationId, resource: id || body?.external_id || '',
     key: req.headers['idempotency-key'], match: id && body ? req.headers['if-match'] : undefined }
-  const roleKind = auth.kind === 'worker' ? 'job' : (req.method === 'GET' || roomWrites.includes(ctx.route)) ? 'app' : 'dir'
+  const app = req.method === 'GET' || ctx.route === 'dispatch' || roomWrites.includes(ctx.route)
+  const roleKind = auth.kind === 'worker' ? 'job' : app ? 'app' : 'dir'
   return withTenantTx(pool, { tenantId: auth.tenant_id, roleKind }, async client => {
-    // Serialize directory and room writes per tenant, including preflight snapshots and revocation.
+    // Serialize directory, room and task writes per tenant, including preflight snapshots and revocation.
     if (body) await client.query('SELECT pg_advisory_xact_lock(709002,hashtext($1))', [auth.tenant_id])
     if (auth.kind === 'employee') {
       const active = await client.query('SELECT 1 FROM pcx.person WHERE person_id=$1 AND active', [auth.person_id])
       if (!active.rowCount) fail(403, 'inactive_employee')
     }
+    if (ctx.route === 'getTask') return getTask(client, ctx)
+    if (ctx.route === 'dispatch') return idempotent(client, ctx, () => dispatchOrder(client, ctx))
+    if (ctx.route === 'handoff') return idempotent(client, ctx, () => handoff(client, ctx))
     if (ctx.route === 'getRoom') return readRoom(client, ctx)
     if (ctx.route === 'getPlan') return readPlan(client, ctx)
     if (roomWrites.includes(ctx.route)) return idempotent(client, ctx, () => writePlan(client, ctx, adapters.paperclip))

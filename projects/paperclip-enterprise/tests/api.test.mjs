@@ -335,6 +335,170 @@ describe('private quote rooms', () => {
     assert.match(result.value.code, /missing_/)
   })
 
+  describe('explicit work orders and worker handoff', () => {
+    const relay = (worker_id, tenant_id = 't_alpha') => issueTestToken({ kind: 'worker', tenant_id, worker_id }, secret)
+    const a = relay('assistant'), b = relay('B'), c = relay('C'), outside = relay('assistant','t_beta')
+    const task = (key, needs = [], agent_ref = 'assistant') => ({ key, needs, agent_ref, input_refs: ['price-v3'] })
+    const transfer = (receiver_binding = 'B', claim_epoch = 1, evidence_refs = ['source:quote-3']) =>
+      ({ receiver_binding, claim_epoch, evidence_refs, grant_ref: 'review', pending: ['check'] })
+    const read = (path, token = a) => request(path, 200, { token })
+    async function ready(business_no) {
+      const { confirm, decide, plan } = await propose(business_no)
+      const ids = [...selected,'B','C','D']
+      await confirm(ids)
+      for (const id of ids) await decide(id, 'accept', 202, ['assistant','B','C','D'].includes(id) ? 'tech' : id)
+      const room = '/v1/rooms/' + plan.plan_id
+      const { tag: match, value } = await request(room, 200, { token: applicant })
+      const path = room + '/work-orders'
+      const options = { token: applicant, match, body: { business_no, version_no: 3, tasks: [task('price')] } }
+      return { path, options, value, decide }
+    }
+
+    before(async () => {
+      for (const id of ['B','C','D']) await db.tx('t_alpha', client => client.query(
+        "INSERT INTO pcx.agent_binding VALUES ('t_alpha',$1,'tech',$1)", [id]))
+    })
+
+    test('discussion cannot dispatch, closed schemas, authorization, graph and concurrency limits', async () => {
+      const { path, options, value, decide } = await ready('Q-orders')
+      const count = async () => (await db.tx('t_alpha', client => client.query(
+        'SELECT 1 FROM pcx.task WHERE room_id=$1', [value.room_ref]), 'app')).rowCount
+      await adapters.paperclip.discuss(value.channel_ref, '@assistant 可以')
+      assert.equal(await count(), 0)
+      for (const [status, overrides] of [[403,{ token: a }],[403,{ token: employee('tech') }],
+        [403,{ token: owner }],[404,{ token: beta }],[422,{ key: null }],[422,{ match: null }],[412,{ match: '"old"' }]])
+        await request(path, status, { ...options, ...overrides })
+      const post = (status, changes) => request(path, status, { ...options, body: { ...options.body, ...changes } })
+      for (const changes of [{ tenant_id: 't_beta' },{ business_no: 'other' },{ version_no: 0 },
+        { tasks: [{ ...task('a'), input_refs: ['price-v2'] }] },
+        { tasks: [{ ...task('a'), tenant_id: 't_beta' }] },{ tasks: [task('x'),task('x')] },
+        { tasks: [task('x',['x'])] },{ tasks: [task('x',['y'])] },
+        { tasks: [task('x',['y']),task('y',['x'])] }]) await post(422, changes)
+      await post(403, { tasks: [task('other',[],'lead')] })
+      await post(409, { tasks: ['a','b','c','d'].map(key => task(key)) })
+      assert.equal(await count(), 0)
+      const opts = { ...options, key: 'idem-s3-dispatch-1', body: { ...options.body,
+        tasks: [task('price'),task('terms',[],'B'),task('review',['price','terms'])] } }
+      const [firstDispatch,replay] = await Promise.all([request(path, 202, opts), request(path, 202, opts)])
+      const op = firstDispatch.value
+      assert.deepEqual(replay.value, op)
+      assert.deepEqual((await request(op.read_path, 200, { token: applicant })).value, op)
+      await request(path, 409, { ...opts, body: options.body })
+      assert.equal(await count(), 3)
+      assert.equal((await post(409, {})).value.code, 'room_concurrency_limit')
+      const first = '/v1/tasks/' + op.resource_ref, second = first + '.2', third = first + '.3'
+      const review = await read(third)
+      const finish = () => ({ token: a, match: review.tag, body: transfer() })
+      await request(third + '/handoff', 409, finish())
+      const price = await read(first)
+      assert.deepEqual(price.value, { task_ref: op.resource_ref, assignee_ref: 'assistant', state: 'active',
+        version_no: 3, claim_epoch: 1, visible_evidence: [] })
+      await request(first + '/handoff', 202, { token: a, match: price.tag, body: transfer() })
+      await request(third + '/handoff', 409, finish())
+      const draft = await request(second + '/handoff', 202, { token: b, match: (await read(second,b)).tag,
+        body: transfer('C',1,['source:terms','unsourced:note']) })
+      assert.equal(draft.value.status, 'failed')
+      const current = await read(second,b)
+      assert.equal(current.value.state, 'draft')
+      assert.deepEqual(current.value.visible_evidence, [])
+      await request(third + '/handoff', 409, finish())
+      await request(second + '/handoff', 202, { token: b, match: current.tag, body: transfer('C',1,['price-v3']) })
+      await request(third + '/handoff', 202, finish())
+      await decide('assistant','revoke')
+      await request(third, 409, { token: b })
+      await request(path, 403, { ...options, match: (await request(path.split('/work-orders')[0], 200,
+        { token: applicant })).tag })
+    })
+
+    test('closed rooms, disabled bindings and owners stop new work', async () => {
+      const { path, options, value } = await ready('Q-access')
+      const url = '/v1/tasks/' + (await request(path, 202, options)).value.resource_ref
+      const match = (await read(url)).tag
+      for (const [table,condition] of [['agent_binding',"agent_id='assistant'"],['person',"person_id='tech'"]]) {
+        const active = flag => db.tx('t_alpha', client => client.query(
+          `UPDATE pcx.${table} SET active=$1 WHERE ${condition}`, [flag]))
+        await active(false)
+        try {
+          await request(url, 403, { token: a })
+          await request(url + '/handoff', 403, { token: a, match, body: transfer() })
+          const room = await request('/v1/rooms/' + value.room_ref, 200, { token: applicant })
+          await request(path, 403, { ...options, match: room.tag })
+        } finally {
+          await active(true)
+        }
+      }
+      await db.tx('t_alpha', client => client.query(
+        'UPDATE pcx.room SET closed_at=now() WHERE room_id=$1', [value.room_ref]), 'app')
+      await request(path, 409, options)
+      await request(url + '/handoff', 409, { token: a, match, body: transfer() })
+    })
+
+    test('lease generations, scoped evidence, replay, cycle and third hop', async () => {
+      const { path, options } = await ready('Q-handoff')
+      const id = (await request(path, 202, options)).value.resource_ref
+      const url = '/v1/tasks/' + id, post = url + '/handoff'
+      const initial = await read(url)
+      const opts = { token: a, key: 'idem-s3-handoff-1', match: initial.tag, body: transfer() }
+      for (const [token,status] of [[applicant,403],[outside,404],[b,403]]) {
+        await request(url, status, { token })
+        await request(post, status, { ...opts, token })
+      }
+      for (const changes of [{ key: null },{ match: null },{ body: { ...transfer(), tenant_id: 't_beta' } },
+        { body: transfer('B',1,[]) },{ body: transfer('B',1,['a','a']) }])
+        await request(post, 422, { ...opts, ...changes })
+      await request(post, 403, { ...opts, body: transfer('unknown') })
+      const op = (await request(post, 202, opts)).value
+      assert.deepEqual((await request(post, 202, opts)).value, op)
+      assert.deepEqual((await read(op.read_path)).value, op)
+      await request(op.read_path, 404, { token: b })
+      const audit = await db.tx('t_alpha', client => client.query(
+        'SELECT operation,outcome FROM pcx.audit_log WHERE event_id=$1', [op.operation_id]), 'audit')
+      assert.deepEqual(audit.rows, [{ operation: 'handoff', outcome: 'handed_off' }])
+      await request(post, 409, { ...opts, body: transfer('C') })
+      await request(url, 403, { token: a })
+      const next = await read(url,b)
+      assert.notEqual(next.tag, initial.tag)
+      assert.equal(next.value.claim_epoch, 2)
+      await request(post, 409, { token: a, match: next.tag, body: transfer('C') })
+      await request(post, 403, { token: a, match: next.tag, body: transfer('C',2) })
+      assert.equal(next.value.assignee_ref, 'B')
+      assert.deepEqual(next.value.visible_evidence, ['source:quote-3'])
+      await request(post, 412, { token: b, match: initial.tag, body: transfer('C',2) })
+      const send = (status, body) => request(post, status, { token: b, match: next.tag, body })
+      assert.equal((await send(409, transfer('C'))).value.code, 'claim_lost')
+      for (const target of ['assistant','B'])
+        assert.equal((await send(409, transfer(target,2))).value.code, 'delegation_cycle')
+      await send(202, transfer('C',2,['source:review']))
+      const last = await read(url,c)
+      assert.deepEqual(last.value.visible_evidence, ['source:review'])
+      assert.equal((await request(post, 409, { token: c, match: last.tag, body: transfer('D',3) })).value.code, 'hop_limit')
+      const records = await db.tx('t_alpha', client => client.query(
+        'SELECT claim_epoch::int AS epoch,pending FROM pcx.delegation WHERE task_ref=$1 ORDER BY claim_epoch', [id]), 'job')
+      assert.deepEqual(records.rows, [{ epoch: 2, pending: ['check'] },{ epoch: 3, pending: ['check'] }])
+    })
+
+    test('four distinct unsourced submissions require human handling and expired leases cannot write', async () => {
+      const { path, options } = await ready('Q-manual')
+      const url = '/v1/tasks/' + (await request(path, 202, options)).value.resource_ref
+      for (let i = 1; i <= 4; i++) {
+        const opts = { token: a, key: 'failure-' + i, match: (await read(url)).tag, body: transfer('B',1,['unverified']) }
+        const op = (await request(url + '/handoff', 202, opts)).value
+        assert.deepEqual((await request(url + '/handoff', 202, opts)).value, op)
+        assert.equal(op.status, i === 4 ? 'manual' : 'failed')
+        assert.deepEqual((await read(op.read_path)).value, op)
+      }
+      const manual = await read(url)
+      assert.equal(manual.value.state, 'manual')
+      await request(url + '/handoff', 409, { token: a, match: manual.tag, body: transfer() })
+      const id = (await request(path, 202, options)).value.resource_ref
+      await db.tx('t_alpha', client => client.query(
+        "UPDATE pcx.task SET lease_until=now()-interval '1 second' WHERE task_ref=$1", [id]), 'job')
+      const expired = '/v1/tasks/' + id
+      assert.equal((await request(expired + '/handoff', 409, { token: a, match: (await read(expired)).tag,
+        body: transfer() })).value.code, 'claim_lost')
+    })
+  })
+
   test('suspension after proposal and invitation prevents confirmation and activation', async () => {
     const active = await propose('Q-active')
     await active.confirm(['lead','tech','fin'])
