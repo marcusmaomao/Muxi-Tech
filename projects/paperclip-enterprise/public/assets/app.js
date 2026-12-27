@@ -13,7 +13,7 @@ const form = document.querySelector('form')
 form.onsubmit = e => e.preventDefault()
 for (const button of form.querySelectorAll('button')) button.type = 'button'
 const panels = ['collab','directory','room','tasks','quote','register','audit']
-const rightPanels = { permissions:'room-info',whiteboard:'whiteboard-panel',feishu:'feishu-panel',receipts:'receipts-panel' }
+const rightPanels = { execution:'execution-panel',permissions:'room-info',whiteboard:'whiteboard-panel',feishu:'feishu-panel',receipts:'receipts-panel' }
 function rightTab(name) {
   for (const [key,panel] of Object.entries(rightPanels)) {
     $(panel).hidden = key !== name
@@ -391,6 +391,7 @@ function badge(label, style) {
 }
 
 async function refreshRooms(preferred = selectedRoom?.room_id) {
+  clearExecution()
   const previous = selectedRoom?.room_id
   available = messages = questions = []
   $('attention').hidden = true
@@ -448,6 +449,7 @@ async function refreshRooms(preferred = selectedRoom?.room_id) {
   renderBridge(bridge.data)
   $('board-editor').disabled = false
   renderBoard(board.data.items)
+  if (!$('execution-panel').hidden) await loadExecution()
 }
 
 function renderMappings(mappings) {
@@ -508,14 +510,17 @@ async function pollRoom() {
   try {
     if (!identity || !employee() || document.hidden || form.inert) return
     const background = url => request(url,undefined,{ background:true })
-    const [inbox,timeline,board] = await Promise.all([
+    const [inbox,timeline,board,execution] = await Promise.all([
       background('/v1/internal/inbox/needs-you'),
       room && !$('collab').hidden && background(roomPath() + '/messages'),
-      room && !$('whiteboard-panel').hidden && background(roomPath() + '/whiteboard')
+      room && !$('whiteboard-panel').hidden && background(roomPath() + '/whiteboard'),
+      room && !$('execution-panel').hidden && background(executionPath('execution-runs'))
     ])
     if (identity !== bearer || room !== selectedRoom || form.inert) return
     renderInbox(inbox.data)
     if (board) renderBoard(board.data.items)
+    if (execution && !$('execution-panel').hidden && !$('run-list').contains(document.activeElement))
+      renderRuns(execution.data.runs)
     if (!timeline || $('collab').hidden ||
         [...$('timeline').querySelectorAll('input')].some(input => input.value || input === document.activeElement)) return
     if (timeline.data.messages.length !== messages.length) renderTimeline(timeline.data)
@@ -532,7 +537,8 @@ function renderMessage(m) {
   row.className = 'note'
   const type = m.source_channel.startsWith('feishu') ? 'feishu' : m.sender_type
   const labels = { human:'真人',agent:'Agent',system:'系统委派回执',feishu:'飞书入站' }
-  row.append(element('time',new Date(m.created_at).toLocaleTimeString()),badge(labels[type],type),
+  const label = type === 'feishu' && m.sender_type === 'agent' ? '飞书入站 · Agent' : labels[type]
+  row.append(element('time',new Date(m.created_at).toLocaleTimeString()),badge(label,type),
     badge(m.kind,m.kind),element('span',m.sender_ref),element('p',m.body))
   if (m.meta.question_id && !m.meta.answer) {
     row.className += ' question'
@@ -718,5 +724,174 @@ bind('pull-feishu-messages',async () => {
   for (const item of summary.items) watch.append(element('p',item.sender_ref + ' · ' + item.excerpt))
   return '新增 ' + data.inserted_count + ' 条，去重 ' + data.deduplicated_count + ' 条'
 })
+const executionPath = name => '/v1/rooms/' + selectedRoom.room_id + '/' + name
+const devicePath = '/v1/executor-devices', budgetPath = '/v1/budget-quotas'
+const executionLists = ['quota-list','device-list','run-list','file-list','tool-list','run-device']
+function clearExecution() {
+  $('execution-controls').disabled = true
+  show('execution-room','请选择房间')
+  for (const name of executionLists) $(name).replaceChildren()
+  for (const input of $('execution-controls').querySelectorAll('input')) input.value = input.defaultValue
+  for (const details of $('execution-controls').querySelectorAll('details')) details.open = false
+}
+
+function entry(list, ...children) {
+  const node = element('div','')
+  node.className = 'entry'
+  node.append(...children)
+  $(list).append(node)
+  return node
+}
+
+function line(text, ...children) {
+  const node = element('div',''), title = element('span',text)
+  node.className = 'row'
+  title.className = 'grow'
+  node.append(title,...children)
+  return node
+}
+
+function progress(label, used, limit) {
+  const bar = element('progress','')
+  bar.max = limit || 1
+  bar.value = limit ? Math.min(limit,used) : 0
+  bar.setAttribute('aria-label',label)
+  return bar
+}
+
+function renderQuotas(quotas) {
+  const labels = { normal:'正常',warning:'预警',exceeded:'超限' }
+  const money = fen => '¥' + (fen / 100).toFixed(2)
+  for (const q of quotas) {
+    const scope = q.room_id ? '房间' : '租户'
+    const node = entry('quota-list',line(scope + (q.hard_cap_enabled ? ' · 硬上限开启' : ' · 仅提醒'),
+      badge(labels[q.status],q.status === 'exceeded' ? 'blocked' : q.status === 'normal' ? 'ready' : 'warning')),
+    element('small',money(q.used_cost_fen) + ' / ' + (q.monthly_budget_fen ? money(q.monthly_budget_fen) : '不限')),
+    progress(scope + '预算',q.used_cost_fen,q.monthly_budget_fen),
+    element('small',q.used_tokens + ' / ' + (q.token_limit || '不限') + ' Token'),
+    progress(scope + ' Token',q.used_tokens,q.token_limit))
+    node.classList.add(q.status)
+  }
+  const room = quotas.find(q => q.room_id)
+  if (!room) entry('quota-list','本房间未设置额度')
+  $('quota-budget').value = room?.monthly_budget_fen ?? 0
+  $('quota-tokens').value = room?.token_limit ?? 0
+  $('quota-cost').value = $('quota-cost').dataset.saved = String(room?.used_cost_fen ?? 0)
+  $('quota-used').value = $('quota-used').dataset.saved = String(room?.used_tokens ?? 0)
+  $('quota-warn').value = room?.warn_threshold_pct ?? 80
+  $('quota-cap').checked = room?.hard_cap_enabled ?? true
+}
+
+async function changeExecution(url, body = {}, method = 'POST') {
+  await request(url,body,{ method })
+  await loadExecution()
+}
+
+function actionButton(label, name, url, body) {
+  return control(label,name,() => changeExecution(url,body))
+}
+
+function renderExecution(devices, runs) {
+  for (const device of devices) {
+    const url = devicePath + '/' + device.device_id
+    const row = line(device.display_name,badge(device.cli_adapter,''))
+    if (device.status === 'online') {
+      const option = element('option',device.display_name + ' · ' + device.cli_adapter)
+      option.value = device.device_id
+      $('run-device').append(option)
+    }
+    if (device.status !== 'revoked' && device.owner_person_id === actor)
+      row.append(actionButton('心跳','device-heartbeat',url + '/heartbeat'),
+        actionButton('撤销','device-revoke',url + '/revoke'))
+    const status = { online:'在线',offline:'离线',revoked:'已撤销' }[device.status]
+    entry('device-list',row,element('small',status + ' · 上次心跳 ' + new Date(device.last_heartbeat_at).toLocaleString()))
+  }
+  $('run-create').disabled = !$('run-device').options.length
+  renderRuns(runs)
+}
+
+function renderRuns(runs) {
+  $('run-list').replaceChildren()
+  const statuses = { running:'执行中',queued:'排队中',stopped:'已停止',succeeded:'已完成',failed:'失败' }
+  for (const run of runs) {
+    const url = executionPath('execution-runs/') + run.run_id
+    const active = ['running','queued'].includes(run.status)
+    const row = line(run.prompt_summary + ' · ' + run.progress_pct + '%',badge(statuses[run.status],active ? 'ready' : ''))
+    if (active) row.append(actionButton('停止','run-stop',url + '/stop'))
+    else if ([...$('run-device').options].some(option => option.value === run.device_id))
+      row.append(actionButton('重试','run-retry',url + '/retry'))
+    entry('run-list',row,progress(run.prompt_summary,run.progress_pct,100),
+      element('small',run.cli_adapter + ' · ' + run.output_excerpt))
+  }
+}
+
+function renderGrants(files, tools) {
+  for (const file of files) {
+    const row = line(file.file_name,badge(file.status === 'active' ? '有效' : '已撤销',''))
+    if (file.status === 'active') row.append(actionButton('撤销','file-revoke',
+      executionPath('file-grants/') + file.grant_id + '/revoke'))
+    entry('file-list',row,element('small',file.path_scope + ' · ' + file.granted_to_principal +
+      (file.access_level === 'read' ? ' · 读取' : ' · 写入')))
+  }
+  for (const tool of tools) {
+    const url = executionPath('tool-grants/') + tool.tool_grant_id
+    const label = { pending:'待批准',approved:'已批准',consumed:'已执行',rejected:'已拒绝' }[tool.status]
+    const acceptance = { pending:'待验收',accepted:'已验收',rejected:'已退回' }[tool.acceptance_status]
+    const row = line(tool.tool_name + ' · ' + tool.target_principal,badge(acceptance || label,''))
+    const node = entry('tool-list',row,element('small',tool.action_scope))
+    if (tool.status === 'pending') row.append(
+      actionButton('批准','tool-approve',url + '/decision',{ decision:'approved' }),
+      actionButton('拒绝','tool-reject',url + '/decision',{ decision:'rejected' }))
+    if (tool.status === 'approved') {
+      const input = element('input','','deliverable')
+      input.placeholder = '成果摘要'
+      input.setAttribute('aria-label','成果摘要')
+      node.append(input,control('标记已执行 / 提交成果','tool-consume',() =>
+        changeExecution(url + '/consume',{ deliverable_summary:input.value })))
+    }
+    if (tool.deliverable_summary) node.append(element('small',tool.deliverable_summary))
+    if (tool.acceptance_status === 'pending') row.append(
+      actionButton('成果验收','tool-accept',url + '/accept',{ acceptance_status:'accepted' }),
+      actionButton('退回','tool-return',url + '/accept',{ acceptance_status:'rejected' }))
+  }
+}
+
+async function loadExecution() {
+  if (!selectedRoom) return '请选择房间'
+  const status = lastStatus
+  const [quota,devices,runs,files,tools] = await Promise.all([budgetPath + '?room_id=' + selectedRoom.room_id,
+    devicePath,executionPath('execution-runs'),executionPath('file-grants'),executionPath('tool-grants')]
+    .map(url => request(url)))
+  const previous = value('run-device')
+  for (const name of executionLists) $(name).replaceChildren()
+  $('execution-controls').disabled = false
+  show('execution-room',selectedRoom.business_no + ' · 授权与执行')
+  renderQuotas(quota.data.quotas)
+  renderExecution(devices.data.devices,runs.data.runs)
+  if (devices.data.devices.some(d => d.device_id === previous && d.status === 'online')) $('run-device').value = previous
+  renderGrants(files.data.grants,tools.data.grants)
+  if (status) lastStatus = status
+}
+
+bind('right-tab-execution',async () => {
+  rightTab('execution')
+  $('execution-panel').closest('aside').scrollTop = 0
+  return loadExecution()
+})
+bind('execution-refresh',loadExecution)
+// Keep usage accrued after the last refresh unless the operator explicitly edits it.
+const editedUsage = name => value(name) === $(name).dataset.saved ? undefined : Number(value(name))
+bind('quota-save',() => changeExecution(budgetPath,{ room_id:selectedRoom.room_id,
+  monthly_budget_fen:Number(value('quota-budget')),used_cost_fen:editedUsage('quota-cost'),
+  token_limit:Number(value('quota-tokens')),used_tokens:editedUsage('quota-used'),
+  warn_threshold_pct:Number(value('quota-warn')),hard_cap_enabled:$('quota-cap').checked },'PUT'))
+bind('device-create',() => changeExecution(devicePath,{ display_name:value('device-name'),cli_adapter:value('device-adapter') }))
+bind('run-create',() => changeExecution(executionPath('execution-runs'),{ device_id:value('run-device'),
+  prompt_summary:value('run-prompt'),estimated_cost_fen:Number(value('run-cost')),estimated_tokens:Number(value('run-tokens')) }))
+bind('file-create',() => changeExecution(executionPath('file-grants'),{ file_name:value('file-name'),
+  path_scope:value('file-path'),access_level:value('file-access'),granted_to_principal:value('file-principal') }))
+bind('tool-create',() => changeExecution(executionPath('tool-grants'),{ tool_name:value('tool-name'),
+  action_scope:value('tool-scope'),target_principal:value('tool-principal') }))
+
 switchSession()
 setTimeout(pollRoom,5000)

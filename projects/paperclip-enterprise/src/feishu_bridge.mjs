@@ -7,7 +7,7 @@ const isOpenId = id => typeof id === 'string' && /^ou_[A-Za-z0-9_-]+$/.test(id)
 const sorted = members => [...new Set(members)].sort()
 const ok = body => ({ status: 200, body })
 
-export function createMockFeishuBridge() {
+export function createMockFeishuBridge({ allow_sensitive_internal_outbound = false, botAppId, botOpenId } = {}) {
   const chats = new Map(), outbox = []
   let failure
   function chat(id) {
@@ -17,6 +17,7 @@ export function createMockFeishuBridge() {
   function setChatMembers(id, members) { chat(id).members = sorted(members) }
   function addMembers(id, members) { setChatMembers(id,[...chat(id).members,...members]) }
   return {
+    allow_sensitive_internal_outbound, botAppId, botOpenId,
     async createChat({ name, owner_id, members, group_scope }) {
       if (failure) {
         const reason = failure
@@ -49,7 +50,7 @@ export function createMockFeishuBridge() {
   }
 }
 
-export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch } = {}) {
+export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch, allow_sensitive_internal_outbound = false } = {}) {
   const base = process.env.FEISHU_API_BASE || 'https://open.feishu.cn'
   const tokens = new Set()
   async function api(path, body, bearer) {
@@ -92,7 +93,9 @@ export function createLiveFeishuBridge({ fetch: fetchImpl = globalThis.fetch } =
   }
   const membersPath = id => 'chats/' + encodeURIComponent(id) + '/members?member_id_type=open_id'
   return {
-    live: true,
+    live: true, allow_sensitive_internal_outbound,
+    get botAppId() { return process.env.FEISHU_APP_ID },
+    get botOpenId() { return process.env.FEISHU_BOT_OPEN_ID },
     async pullMessages(id) {
       const data = await im('messages?container_id_type=chat&container_id=' + encodeURIComponent(id) + '&page_size=20')
       if (!Array.isArray(data?.items)) throw new Error('Invalid Feishu response')
@@ -200,11 +203,16 @@ function redact(value) {
   return value
 }
 
+export function outboundContent(scope, content, config = {}) {
+  if (scope === 'internal' && config.allow_sensitive_internal_outbound === true) return content
+  return { ...redact(content), redacted:true }
+}
+
 async function outbound(client, feishu, bridge, { message_kind, text, payload = {} }) {
   if (!field(message_kind) || typeof text !== 'string' || !text.trim()) fail(422,'invalid_message')
   const { tenant_id, room_id, chat_id, group_scope, push_paused, sync_status } = bridge
   const content = { message_kind, text, payload }
-  const data = group_scope === 'external_customer' ? { ...redact(content), redacted: true } : content
+  const data = outboundContent(group_scope,content,feishu)
   let status = 'failed', attempts = 0, code = 'bridge_not_synced'
   if (push_paused || sync_status === 'drifted_paused') {
     status = 'paused_drift'
@@ -372,6 +380,12 @@ async function quoteWatch(client,tenant,room) {
   return { matched_count:items.length,keywords:sorted(items.flatMap(i => i.matched_keywords)),items,read_only:true }
 }
 
+export function senderType(sender, feishu = {}) {
+  const bots = [feishu.botAppId,feishu.botOpenId,feishu.app_id,feishu.bot_open_id].filter(field)
+  return sender?.sender_type === 'app' || [sender?.id,sender?.open_id,sender?.app_id].some(id => bots.includes(id))
+    ? 'agent' : 'human'
+}
+
 async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scope }) {
   if (!chat_id) fail(409,'bridge_not_synced')
   if (group_scope !== 'internal') fail(403,'internal_group_required')
@@ -381,16 +395,19 @@ async function pullMessages(client,feishu,{ tenant_id,room_id,chat_id,group_scop
   let inserted_count = 0, pulled_count = 0
   for (const item of items) {
     if (!item || item.deleted || (item.msg_type && item.msg_type !== 'text')) continue
-    const id = item.message_id, sender = item.sender?.id ?? item.sender_ref ?? item.sender_open_id ?? item.sender_id
+    const id = item.message_id
+    const sender = [item.sender?.id,item.sender?.open_id,item.sender?.app_id,
+      item.sender_ref,item.sender_open_id,item.sender_id].find(field)
     const body = pulledText(item)
     if (!field(id) || !field(sender) || !body.trim() || body.includes('\0') || !body.isWellFormed()) continue
     const time = item.create_time ? new Date(Number(item.create_time)) : null
     const result = await client.query(`INSERT INTO pcx.room_message
       (tenant_id,room_id,message_id,external_event_id,kind,source_channel,sender_type,sender_ref,body,meta,created_at)
-      VALUES ($1,$2,$3,$4,'discussion','feishu_internal','human',$5,$6,$7,coalesce($8::timestamptz,clock_timestamp()))
+      VALUES ($1,$2,$3,$4,'discussion','feishu_internal',$9,$5,$6,$7,coalesce($8::timestamptz,clock_timestamp()))
       ON CONFLICT (tenant_id,external_event_id) WHERE external_event_id IS NOT NULL DO NOTHING`,
-    [tenant_id,room_id,randomUUID(),id,sender,body,{ source:'feishu_inbound',pulled:true,feishu_message_id:id },
-      Number.isFinite(time?.getTime()) ? time : null])
+    [tenant_id,room_id,randomUUID(),id,sender,body,{ source:'feishu_inbound',pulled:true,feishu_message_id:id,
+      feishu_sender_type:item.sender?.sender_type ?? null },
+      Number.isFinite(time?.getTime()) ? time : null,senderType(item.sender,feishu)])
     pulled_count++
     inserted_count += result.rowCount
   }

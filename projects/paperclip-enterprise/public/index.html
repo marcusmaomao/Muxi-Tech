@@ -9,7 +9,7 @@
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-<div id="banner" data-testid="banner">当前外部 Paperclip / OA / 报价登记台账为可故障注入的模拟适配器，非真实生产系统；浏览器不持有任何 OA 凭据。<span id="bridge-mode">飞书模式待确认</span></div>
+<div id="banner" data-testid="banner">当前外部 Paperclip / OA / 报价登记台账为可故障注入的模拟适配器，非真实生产系统；浏览器不持有任何 OA 凭据。<span id="bridge-mode">飞书模式待确认</span> · 本地 CLI 仅使用受控模拟适配器，服务器不执行主机 Shell 命令。</div>
 <form autocomplete="off">
 <header>
   <strong><b>PCX</b> 企业协作工作台</strong>
@@ -128,7 +128,63 @@
     <div class="segments" id="right-tabs">
       <button id="right-tab-permissions" data-testid="right-tab-permissions">许可与成员</button><button id="right-tab-whiteboard" data-testid="right-tab-whiteboard">进展白板</button>
       <button id="right-tab-feishu" data-testid="right-tab-feishu">飞书盯盘</button><button id="right-tab-receipts" data-testid="right-tab-receipts">回执与日志</button>
+      <button id="right-tab-execution">授权与执行</button>
     </div>
+    <section id="execution-panel" hidden>
+      <div class="row"><h2 id="execution-room" class="grow">请选择房间</h2><button id="execution-refresh">刷新进度</button></div>
+      <fieldset id="execution-controls" disabled>
+        <h2>额度与预算</h2>
+        <div id="quota-list"></div>
+        <details>
+          <summary id="quota-editor">调整房间额度</summary>
+          <div class="editor">
+            <label>月预算（分）<input type="number" min="0" id="quota-budget"></label>
+            <label>已用（分）<input type="number" min="0" id="quota-cost"></label>
+            <label>Token 上限<input type="number" min="0" id="quota-tokens"></label>
+            <label>已用 Token<input type="number" min="0" id="quota-used"></label>
+            <label>预警比例（%）<input type="number" min="1" max="100" id="quota-warn"></label>
+            <label><input type="checkbox" id="quota-cap">启用硬上限</label>
+            <small>上限为 0 表示不限</small><button id="quota-save" class="primary">保存额度</button>
+          </div>
+        </details>
+        <h2>本地设备与 CLI <span class="badge">仅模拟</span></h2>
+        <div id="device-list"></div>
+        <details>
+          <summary id="device-editor">注册设备或启动模拟执行</summary>
+          <div class="editor">
+            <label>设备名称<input id="device-name"></label>
+            <label>适配器<select id="device-adapter"><option>mock_cli</option><option>codex</option><option>claude_code</option><option>openclaw</option></select></label>
+            <button id="device-create" class="wide">注册模拟设备</button>
+            <label>在线设备<select id="run-device"></select></label>
+            <label>任务摘要<input id="run-prompt"></label>
+            <label>预计费用（分）<input id="run-cost" type="number" min="0" value="20"></label>
+            <label>预计 Token<input id="run-tokens" type="number" min="0" value="100"></label>
+            <button id="run-create" class="primary wide">启动模拟执行</button>
+          </div>
+        </details>
+        <div id="run-list"></div>
+        <h2>文件授权 <span class="badge">仅元数据</span></h2>
+        <div id="file-list"></div>
+        <details>
+          <summary id="file-editor">新增文件授权</summary>
+          <div class="editor">
+            <label>文件名<input id="file-name"></label><label>虚拟目录<input id="file-path" placeholder="docs/quotes"></label>
+            <label>授权对象<input id="file-principal" value="worker-1"></label>
+            <label>权限<select id="file-access"><option value="read">读取</option><option value="write">写入</option></select></label>
+            <button id="file-create" class="wide primary">授权</button>
+          </div>
+        </details>
+        <h2>工具单次许可与成果验收</h2>
+        <div id="tool-list"></div>
+        <details>
+          <summary id="tool-editor">申请单次许可</summary>
+          <div class="editor">
+            <label>工具名称<input id="tool-name"></label><label>操作范围<input id="tool-scope"></label>
+            <label>许可对象<input id="tool-principal" value="worker-1"></label><button id="tool-create">提交申请</button>
+          </div>
+        </details>
+      </fieldset>
+    </section>
     <section id="room-info">
       <div id="roster">
         <h2>房间成员身份</h2><div id="humans"></div>

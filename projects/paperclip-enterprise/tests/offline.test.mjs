@@ -149,3 +149,27 @@ test('R5 live adapter maps invitations, repairs only open IDs and sanitizes pull
   assert.equal(calls.at(-1).auth,'Bearer demo-tok')
   assert.ok(calls.at(-1).url.endsWith('/im/v1/messages?container_id_type=chat&container_id=oc_a&page_size=20'))
 })
+
+test('R6 public assets stay local and migration forces RLS', async () => {
+  const { readFile, readdir } = await import('node:fs/promises')
+  const root = new URL('../public/',import.meta.url)
+  for (const entry of await readdir(root,{ recursive:true,withFileTypes:true })) {
+    if (entry.isFile()) assert.doesNotMatch(await readFile(entry.parentPath + '/' + entry.name,'utf8'),
+      /innerHTML|https?:\/\/|(?:src|href)=["']\/\//i)
+  }
+  assert.match(await readFile(new URL('../migrations/010_r6_prd_targets.sql',import.meta.url),'utf8'),
+    /FORCE ROW LEVEL SECURITY/)
+})
+
+test('Feishu redacts both scopes by default and identifies bot senders', async () => {
+  const { outboundContent, senderType } = await import('../src/feishu_bridge.mjs')
+  const data = { text:'cost_fen=1',payload:[{ cost_fen:1,internal_cost:2,margin_rate:3,oa_instance:'x',ok:true }] }
+  for (const scope of ['internal','external_customer']) {
+    assert.deepEqual(outboundContent(scope,data,{}),{ text:'[已脱敏]',payload:[{ ok:true }],redacted:true })
+    assert.equal(outboundContent(scope,data,{ allow_sensitive_internal_outbound:true }).redacted,
+      scope === 'internal' ? undefined : true)
+  }
+  assert.equal(senderType({ sender_type:'app' },{}),'agent')
+  assert.equal(senderType({ open_id:'bot' },{ botOpenId:'bot' }),'agent')
+  assert.equal(senderType({ id:'person' },{}),'human')
+})
