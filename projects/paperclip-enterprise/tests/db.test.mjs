@@ -11,9 +11,12 @@ test('fresh, repeat, adopt existing schema, reject checksum drift', async () => 
   const { admin } = db
   const history = () => admin.query('SELECT * FROM public.pcx_schema_migrations ORDER BY version')
   const initial = (await history()).rows
-  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms'])
+  assert.deepEqual(initial.map(r => r.version), ['001_enterprise','002_s1_foundation','003_s2_rooms','004_s3_tasks'])
   await migrate(admin)
   assert.deepEqual((await history()).rows, initial)
+  await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='004_s3_tasks'")
+  await migrate(admin)
+  assert.equal((await history()).rows[3].sha256, initial[3].sha256)
   await admin.query("DELETE FROM public.pcx_schema_migrations WHERE version='001_enterprise'")
   await migrate(admin)
   assert.equal((await history()).rows[0].sha256, initial[0].sha256)
@@ -103,4 +106,38 @@ test('S2 requires both tenant boundaries and reserves each open business number 
   await assert.rejects(insert(), { code: '23505' })
   await db.tx('t_alpha', c => c.query("UPDATE pcx.room SET closed_at=now() WHERE room_id='room'"), 'app')
   await insert()
+})
+
+test('S3 forces tenant role and setting on tasks and dependencies', async () => {
+  const tables = ['task','task_need']
+  const flags = await db.admin.query(`SELECT relname FROM pg_class WHERE relnamespace='pcx'::regnamespace
+    AND relname=ANY($1) AND relrowsecurity AND relforcerowsecurity`, [tables])
+  assert.equal(flags.rowCount, tables.length)
+  for (const t of tenants) {
+    await db.tx(t, async c => {
+      await c.query("INSERT INTO pcx.person VALUES ($1,'dispatcher','local','dispatcher')", [t])
+      await c.query("INSERT INTO pcx.agent_binding VALUES ($1,'A','dispatcher','agent-A')", [t])
+    })
+    await db.tx(t, async c => {
+      await c.query("INSERT INTO pcx.room VALUES ($1,'tasks','dispatcher','task-channel')", [t])
+      await c.query(`INSERT INTO pcx.room_member(tenant_id,room_id,seat_id,agent_id,owner_id)
+        VALUES ($1,'tasks','seat','A','dispatcher')`, [t])
+      await c.query(`INSERT INTO pcx.task(tenant_id,task_ref,room_id,order_ref,task_key,version_no,input_refs,assignee_ref)
+        VALUES ($1,'one','tasks','order','one',1,'{doc}','A'),($1,'two','tasks','order','two',1,'{doc}','A')`, [t])
+      await c.query("INSERT INTO pcx.task_need VALUES ($1,'order','two','one')", [t])
+    }, 'app')
+  }
+  for (const table of tables) await db.tx('t_alpha', async c => {
+    const read = async () => (await c.query(`SELECT DISTINCT tenant_id FROM pcx.${table}`)).rows
+    assert.deepEqual(await read(), [{ tenant_id: 't_alpha' }])
+    await c.query("SELECT set_config('app.tenant_id','t_beta',true)")
+    assert.deepEqual(await read(), [])
+  }, 'job')
+  for (const sql of [
+    "INSERT INTO pcx.task VALUES ('t_beta','three','tasks','order','three',1,'{doc}','A')",
+    "INSERT INTO pcx.task_need VALUES ('t_beta','order','one','two')"
+  ]) await assert.rejects(db.tx('t_alpha', c => c.query(sql), 'app'), { code: '42501' })
+  assert.equal((await db.tx('t_alpha', c => c.query(
+    "UPDATE pcx.task SET state='manual' WHERE tenant_id='t_beta'"), 'job')).rowCount, 0)
+  await assert.rejects(db.tx('t_alpha', c => c.query('SELECT * FROM pcx.task')), { code: '42501' })
 })
