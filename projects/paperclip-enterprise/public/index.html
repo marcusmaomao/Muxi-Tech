@@ -10,7 +10,7 @@
 </head>
 <body>
 <div id="banner" data-testid="banner">当前外部 Paperclip / OA / 报价登记台账为可故障注入的模拟适配器，非真实生产系统；浏览器不持有任何 OA 凭据。<span id="bridge-mode">飞书模式待确认</span> · 本地 CLI 仅使用受控模拟适配器，服务器不执行主机 Shell 命令。</div>
-<form autocomplete="off">
+<form autocomplete="off" novalidate>
 <header>
   <strong><b>PCX</b> 企业协作工作台</strong>
   <section id="session" aria-label="租户与身份视图">
@@ -49,12 +49,13 @@
   <article>
     <details id="demo-guide" open>
       <summary>控制台 · 1 分钟客户演示</summary>
-      <small>首次演示请先安装行业模板并点击「运行流程」，生成待处理的人工确认点。</small>
+      <small>从销售报价示例开始。安装后点击「运行流程」生成确认点，再试试数据边界与人工复核。</small>
       <div>
         <button id="demo-install">1. 安装行业方案</button>
-        <button id="demo-boundary">2. 触发出站边界 L3 拦截演示</button>
-        <button id="demo-review">3. 处理 G1/G2 人工确认点与预算拦截</button>
-        <button id="demo-export">4. 查看审计与导出行业方案包</button>
+        <button id="demo-boundary">2. 演示出站 L3 拦截</button>
+        <button id="demo-review">3. 处理人工确认与预算拦截</button>
+        <button id="demo-audit">4. 查看审计留痕</button>
+        <button id="demo-export">导出行业方案包</button>
       </div>
     </details>
     <div role="status" id="status" data-seq="0">正在建立演示会话…</div>
@@ -86,12 +87,12 @@
       <details class="studio-editor" open>
         <summary>新建 Agent</summary>
         <fieldset id="agent-editor" class="fields" disabled>
-          <label>Agent 标识<input id="agent-key" placeholder="sales-lead"></label>
-          <label>名称<input id="agent-name" placeholder="销售主管"></label>
-          <label>岗位<input id="agent-role" placeholder="销售负责人"></label>
+          <label>Agent 标识<input id="agent-key" required placeholder="sales-lead"></label>
+          <label>名称<input id="agent-name" required placeholder="销售主管"></label>
+          <label>岗位<input id="agent-role" required placeholder="销售负责人"></label>
           <label>汇报对象<select id="agent-parent"></select></label>
-          <label>执行适配器<select id="agent-adapter"><option>mock_cli</option><option>codex</option><option>claude_code</option><option>openclaw</option><option>paperclip_http</option></select></label>
-          <label>月预算（整数分）<input id="agent-budget" type="number" min="0" step="1" value="0"></label>
+          <label>执行适配器<select id="agent-adapter"><option value="mock_cli">模拟命令行</option><option>codex</option><option>claude_code</option><option>openclaw</option><option value="paperclip_http">Paperclip 接口</option></select></label>
+          <label>月预算（元，0 表示不限）<input id="agent-budget" type="number" min="0" step="0.01" inputmode="decimal" value="0.00" required></label>
           <label class="prompt">系统指令<textarea rows="2" id="agent-prompt"></textarea></label>
           <label>读取范围<input id="agent-read" placeholder="本部门"></label>
           <label>写入范围<input id="agent-write" placeholder="指定项目"></label>
@@ -110,9 +111,9 @@
         <summary>新建连接器</summary>
         <p>实时凭据仅从服务端环境变量读取。请勿填写密钥、口令或群机器人地址。</p>
         <fieldset id="connector-editor" class="fields" disabled>
-          <label>连接器标识<input id="connector-key" placeholder="sales-group"></label>
+          <label>连接器标识<input id="connector-key" required placeholder="sales-group"></label>
           <label>接入渠道<select id="connector-type"></select></label>
-          <label>名称<input id="connector-name" placeholder="销售协作群"></label>
+          <label>名称<input id="connector-name" required placeholder="销售协作群"></label>
           <label>模式<select id="connector-mode"><option value="mock">模拟</option><option value="live">实时（需服务端启用）</option></select></label>
           <label data-im-type="feishu" hidden>飞书群 ID<input id="connector-chat_id" name="chat_id"></label>
           <label data-im-type="dingtalk" hidden>钉钉群 ID<input id="connector-group_id" name="group_id"></label>
@@ -123,7 +124,7 @@
           <label data-im-type="wechat_service_account" hidden>服务号接收人 OpenID<input id="connector-open_id" name="open_id"></label>
           <label class="mcp-only prompt" hidden>允许工具白名单<input id="mcp-tools" placeholder="docs.search, crm.read_quote"></label>
           <label class="mcp-only" hidden>最高数据密级<select id="mcp-level"></select></label>
-          <label class="mcp-only" hidden>模拟传输<select id="mcp-transport"><option>stdio_disabled</option><option>http_mock</option></select></label>
+          <label class="mcp-only" hidden>模拟传输<select id="mcp-transport"><option value="stdio_disabled">禁用标准输入输出</option><option value="http_mock">模拟 HTTP</option></select></label>
           <label>应用 ID<input id="connector-app"></label>
           <label>企业 ID<input id="connector-corp"></label>
           <label>端点地址<input id="connector-endpoint" type="url" placeholder="仅地址，不含凭据或参数"></label>
@@ -167,6 +168,11 @@
             <span id="workflow-ready-count"></span>
           </div>
           <div id="workflow-checks"></div>
+          <div id="room-setup" hidden>
+            <span>首次建房请先发布示例目录。已有目录时，可直接提议房间、确认邀请并完成席位授权。</span>
+            <button id="setup-directory">01 组织目录</button>
+            <button id="setup-room">02 建房规划</button>
+          </div>
         </div>
         <h2>行业模板</h2>
         <div id="workflow-templates"></div>
@@ -176,8 +182,19 @@
           <span id="workflow-version" class="badge neutral" aria-label="当前流程版本" hidden></span>
           <span id="workflow-run-state" class="grow" aria-live="polite"></span>
           <button id="workflow-checkpoint" hidden>查看人工确认点 →</button>
+          <button id="workflow-edit" hidden>编辑节点</button>
           <button id="workflow-run" class="primary" disabled>运行流程</button>
         </div>
+        <section id="workflow-editor" class="studio-editor" aria-label="编辑流程节点" hidden>
+          <strong id="workflow-edit-title"></strong>
+          <p>调整标题与顺序会保留原有绑定。新步骤沿用技能的密级与确认要求，每步预计 ¥1.00。已启动的实例继续使用原版本。</p>
+          <ol id="workflow-node-list"></ol>
+          <div class="row">
+            <button id="workflow-add-step">添加步骤</button>
+            <button id="workflow-cancel">取消编辑</button>
+            <button id="workflow-save" class="primary">保存新版本</button>
+          </div>
+        </section>
         <ol id="workflow-pipeline" aria-label="流程节点"></ol>
         <div id="workflow-history" aria-label="运行记录"></div>
         <section id="skill-registry" aria-labelledby="skill-heading" hidden>
@@ -221,7 +238,8 @@
           <div id="boundary-list" aria-label="已保存策略"></div>
           <div id="boundary-demo" class="studio-editor preview-box">
             <div class="row"><strong>出站脱敏预览器</strong><small>按上方设置试算，不发送</small></div>
-            <label>测试文本<textarea id="boundary-text" rows="2">对外报价单 1,280 元；内部评审；成本 980 元；底价 1,080 元；模拟凭据示例</textarea></label>
+            <label>测试文本或 JSON 对象<textarea id="boundary-text" rows="2" aria-describedby="boundary-format">对外报价单 1,280 元；内部评审；成本 980 元；底价 1,080 元；模拟凭据示例</textarea></label>
+            <small id="boundary-format">JSON 对象按字段匹配密级标签，其他输入按普通文本检查。未登记的数值和业务文本默认按 L3 机密处理。</small>
             <div class="row"><button id="boundary-preview" class="primary">预览脱敏结果</button><small>请勿输入真实凭据</small></div>
             <div id="boundary-result" aria-live="polite"></div>
           </div>
@@ -294,7 +312,7 @@
       <div id="checkpoint-list"></div>
       <div id="checkpoint-rules" hidden>
         <h2>确认点规则引擎</h2>
-        <p class="rule-default">未在规则表登记为 G0_AUTO 的动作，默认按 G1_LIGHT_CONFIRM 拦截确认（Fail-Closed）</p>
+        <p class="rule-default">G0 自动放行 · G1 轻确认 · G2 职责分离复核<br>未在规则表登记为 G0_AUTO 的动作，默认按 G1_LIGHT_CONFIRM 拦截确认（Fail-Closed）</p>
         <div class="studio-editor">
           <p>同一动作优先匹配指定通道，再匹配通配符 *。保存相同动作和通道会更新原规则。</p>
           <fieldset id="rule-editor" class="fields">
@@ -312,7 +330,7 @@
     <section id="directory">
       <h1>目录管理</h1>
       <p>先加载已登记的 HR 样例，由 U01 预检。新增审批权限须由 U04 独立复核发布。</p>
-      <div class="row"><button id="sample">加载示例目录</button><button id="preview-directory">预览差异</button><button id="publish" class="primary">复核发布 · U04</button></div>
+      <div class="row"><button id="sample">加载示例目录</button><button id="preview-directory">预览差异</button><button id="publish" class="primary">复核发布 · U04</button><button id="directory-room">下一步 · 建房规划 →</button></div>
       <pre id="directory-result"></pre>
       <h2>停用员工</h2>
       <p>仅限执行服务。停用会即时撤销访问权限。</p>
@@ -320,12 +338,14 @@
     </section>
     <section id="room" hidden>
       <h1>房间与席位</h1>
+      <p>首次使用请先在 <button id="room-directory">01 组织目录</button> 加载示例目录、预览差异并复核发布。回到此处按顺序提议、邀请、同意。</p>
       <p>项目 P-09 · U04 发起并确认邀请。各席位由本人同意，U01 单独授权两位个人助手，仅开放技术读取权限，额度为零。</p>
       <div class="row"><label>业务单号<input id="room-business" value="Q-017"></label>
         <label>飞书群范围<select id="group-scope"><option value="internal">内部群</option><option value="external_customer">外部客户群</option><option value="none">不桥接</option></select></label>
         <button id="fail-chat">模拟下次建群失败</button></div>
       <div class="row"><button id="propose">提议房间</button><button id="confirm">确认席位并邀请</button><button id="consent" class="primary">各席位及助手所有者同意</button><button id="read-room">回读房间</button></div>
       <pre id="members"></pre>
+      <button id="room-done">返回流程编排，检查就绪状态 →</button>
     </section>
     <section id="tasks" hidden>
       <h1>工作单派工</h1>
@@ -346,7 +366,9 @@
       <div class="row"><button id="preview" class="primary">保存草稿并预览</button><button id="freeze">冻结版本</button></div>
       <div id="margin"></div>
       <div class="row"><label>申请幂等键<input id="apply-idem" placeholder="留空自动生成"></label><label><input id="apply-tamper" type="checkbox">篡改摘要</label><button id="apply" class="primary">提交审批</button><button id="cancel">撤回</button></div>
-      <h2>模拟 OA 回调</h2>
+      <h2 id="oa-heading">模拟 OA 签批</h2>
+      <p id="oa-guide" aria-live="polite"></p>
+      <div class="row"><button id="oa-refresh">刷新本单回执</button><button id="oa-back">返回待处理确认点</button></div>
       <div class="row"><button id="sales">销售负责人签批</button><button id="finance">财务负责人签批</button></div>
       <div class="row"><button id="agent">演练：Agent 代签拒止</button><button id="self">演练：申请人自批拒止</button><button id="return">有条件通过退回</button></div>
     </section>
@@ -364,10 +386,11 @@
     </section>
     <section id="audit-panel" hidden>
       <h1>审计链与人民币成本台账</h1>
+      <p>可查询当前身份有权查看的审计链。提交报价或登记后会自动填入追踪编号，也可粘贴已有编号。</p>
       <div class="row"><label class="grow">追踪编号 · trace_id<input id="trace"></label><button id="audit">查询审计链</button></div>
       <pre id="trace-result"></pre>
       <h2>人民币成本 · CNY</h2>
-      <div class="row"><label>类别<select id="category"><option>reported</option><option>estimated</option><option>unpriced</option><option>subscription</option><option>actual_paid</option></select></label><label>金额（分）<input id="amount" type="number" value="100"></label><button id="add-cost">记一笔</button><button id="costs">查询台账</button></div>
+      <div class="row"><label>类别<select id="category"></select></label><label>金额（元）<input id="amount" type="number" min="0" step="0.01" value="1.00"></label><button id="add-cost">记一笔</button><button id="costs">查询台账</button></div>
       <div id="ledger"></div>
     </section>
   </article>
@@ -385,8 +408,8 @@
         <details>
           <summary id="quota-editor">调整房间额度</summary>
           <div class="editor">
-            <label>月预算（分）<input type="number" min="0" id="quota-budget"></label>
-            <label>已用（分）<input type="number" min="0" id="quota-cost"></label>
+            <label>月预算（元）<input type="number" min="0" step="0.01" id="quota-budget"></label>
+            <label>已用（元）<input type="number" min="0" step="0.01" id="quota-cost"></label>
             <label>Token 上限<input type="number" min="0" id="quota-tokens"></label>
             <label>已用 Token<input type="number" min="0" id="quota-used"></label>
             <label>预警比例（%）<input type="number" min="1" max="100" id="quota-warn"></label>
@@ -400,11 +423,11 @@
           <summary id="device-editor">注册设备或启动模拟执行</summary>
           <div class="editor">
             <label>设备名称<input id="device-name"></label>
-            <label>适配器<select id="device-adapter"><option>mock_cli</option><option>codex</option><option>claude_code</option><option>openclaw</option></select></label>
+            <label>适配器<select id="device-adapter"><option value="mock_cli">模拟命令行</option><option>codex</option><option>claude_code</option><option>openclaw</option></select></label>
             <button id="device-create" class="wide">注册模拟设备</button>
             <label>在线设备<select id="run-device"></select></label>
             <label>任务摘要<input id="run-prompt"></label>
-            <label>预计费用（分）<input id="run-cost" type="number" min="0" value="20"></label>
+            <label>预计费用（元）<input id="run-cost" type="number" min="0" step="0.01" value="0.20"></label>
             <label>预计 Token<input id="run-tokens" type="number" min="0" value="100"></label>
             <button id="run-create" class="primary wide">启动模拟执行</button>
           </div>
