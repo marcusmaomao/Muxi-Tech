@@ -31,6 +31,7 @@ button:hover { border-color:var(--teal); background:#edf8f6 }
 .primary:hover { background:#00544e }
 :focus-visible { outline:3px solid #42bba4 }
 #status,#margin:not(:empty),#telemetry:not(:empty) { background:#e9f6f2; padding:11px 14px; color:#075e55; border-radius:7px; margin-bottom:20px; font-size:14px; overflow-wrap:anywhere }
+#status { scroll-margin-top:75px }
 #status[data-error=true] { background:#fff0ea; color:#a63616 }
 pre,#receipt,#history,#margin,#ledger { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 ui-monospace,monospace }
 pre:not(:empty) { padding:16px; background:#f4f7f9; max-height:330px; overflow:auto; border-radius:8px }
@@ -152,6 +153,11 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
 #agent-tree .badge { margin-left:8px }
 .studio-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere; box-shadow:0 3px 9px #14364706 }
 #agent-list .studio-card { margin-bottom:12px }
+#agent-list .agent-settings { align-items:end; border-top:1px solid var(--line); padding-top:12px }
+.agent-settings label { flex:1 1 156px; min-width:0 }
+.studio-card button.primary { color:white }
+.checkpoint small button { display:block; margin-top:6px }
+#oa-guide { margin:6px 0; color:#455f70; font-size:14px }
 .studio-card strong { font-size:17px; margin-right:12px; letter-spacing:0 }
 .studio-card p { font-size:14px; margin:6px 0 12px }
 .studio-card small { display:block; margin-top:8px }
@@ -196,8 +202,8 @@ nav button[aria-current=true] { box-shadow:inset 3px 0 var(--teal) }
 .checkpoint p { margin:6px 0 }
 .checkpoint .row { flex-wrap:wrap; margin-top:10px }
 .checkpoint input.grow { min-height:34px; min-width:100px; padding:5px 9px; font-size:13px }
-.checkpoint button:first-of-type { background:var(--teal); color:white; border-color:var(--teal) }
-.checkpoint button:last-of-type { color:#9b3423 }
+.checkpoint .row button:first-of-type { background:var(--teal); color:white; border-color:var(--teal) }
+.checkpoint .row button:last-of-type { color:#9b3423 }
 #boundary-checkpoints { display:grid; gap:10px }
 #checkpoint-filters label { min-width:120px }
 #checkpoint-filters summary,#nav-menu { display:none }
@@ -314,8 +320,17 @@ article:has(#connectors:not([hidden])) #demo-guide small { display:none }
 #demo-guide > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:9px }
 #demo-guide button { text-align:left; font-size:13px; font-weight:600; border-color:#cce2df; color:#185651 }
 #demo-guide button:hover { border-color:var(--teal) }
+#demo-guide #demo-install { color:white; background:var(--teal); border-color:var(--teal) }
+#demo-guide #demo-install:hover { background:#00544e }
+#demo-guide #demo-export { text-align:center }
+#room-setup { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; margin-top:10px; color:#546b7b }
+#room-setup span { flex:1 1 300px }
+#room-setup button,#room-directory { color:var(--teal); font-size:13px; min-height:32px; padding:4px 8px }
+#workflow-templates.demo-highlight button:enabled,#checkpoint-list.demo-highlight .checkpoint {
+  border-color:var(--teal); box-shadow:0 0 0 2px #b8dbd5
+}
 @media (min-width: 1131px) {
-  .studio #demo-guide > div { grid-template-columns:1fr 1.5fr 1.9fr 1.6fr }
+  .studio #demo-guide > div { grid-template-columns:1fr 1.15fr 1.45fr 1fr 1fr }
 }
 .demo-highlight { outline:3px solid #31ab98; outline-offset:4px; border-radius:10px; scroll-margin-top:88px }
 
@@ -374,7 +389,10 @@ article:has(#connectors:not([hidden])) #demo-guide small { display:none }
   .row > *, .fields > *,fieldset,select,input,textarea { min-width:0; max-width:100% }
   .row > .grow { flex-basis:130px }
   #demo-guide { padding:9px 12px; margin-bottom:8px }
-  #demo-guide button { min-height:44px }
+  #demo-guide button,#room-setup button { min-height:44px }
+  #demo-guide #demo-export { text-align:left }
+  #workflow-checks button { padding:7px 8px }
+  #workflow-select { width:100% }
   .connector-layout { gap:16px }
   .readiness-matrix > div { grid-template-columns:minmax(0,1fr) minmax(0,1fr) 56px; padding:8px 10px }
   .readiness-matrix button { grid-area:1/3/3/4; min-height:44px }
@@ -394,7 +412,7 @@ article:has(#connectors:not([hidden])) #demo-guide small { display:none }
   .checkpoint .row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
   .checkpoint input.grow { grid-column:1/-1; min-width:0; min-height:40px; font-size:14px }
   .checkpoint button { min-height:44px; font-size:15px; font-weight:600 }
-  .checkpoint button:last-of-type { border-color:#e3b7af }
+  .checkpoint .row button:last-of-type { border-color:#e3b7af }
 }
 @media (max-width: 480px) {
   header strong { font-size:17px }
@@ -414,4 +432,18 @@ article:has(#connectors:not([hidden])) #demo-guide small { display:none }
   .checkpoint > div:not(.row) { padding:8px 10px }
   #compose { flex-basis:100% }
   #right-tabs { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+
+#workflow-editor { margin-bottom:16px; overflow-wrap:anywhere }
+#workflow-editor strong { font-size:16px; letter-spacing:0 }
+#workflow-node-list { padding:0; margin:12px 0; list-style:none }
+#workflow-node-list li { padding:12px 14px; background:white; border:1px solid var(--line); border-radius:9px; margin-top:8px }
+#workflow-node-list .row { align-items:end; margin:0; gap:8px }
+#workflow-node-list small { display:block; color:#546b7b; margin-top:8px }
+#workflow-node-list label { min-width:0 }
+#workflow-editor > .row { margin-bottom:0 }
+#workflow-add-step { margin-right:auto }
+@media (max-width:768px) {
+  #workflow-node-list .row > label { flex-basis:100% }
+  #workflow-node-list button { flex:1; min-height:44px }
 }

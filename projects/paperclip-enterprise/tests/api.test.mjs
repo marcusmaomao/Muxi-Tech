@@ -1864,6 +1864,38 @@ const step = (name,checkpoint_tier = 'G0_AUTO') => ({ node_key:name,title:name,s
   assigned_role:'sales',max_data_level:'L3_CONFIDENTIAL',checkpoint_tier })
 const flow = (name,nodes) => ({ workflow_key:name,display_name:name,nodes })
 
+test('R13 readiness counts the built-in L3 boundary once for a configured workflow without writing a policy', async t => {
+  const caller = beta
+  const read = async () => (await request(readiness,200,{ caller })).value
+  const policy = report => report.items.find(item => item.key === 'data_boundary')
+  const alpha = await request(readiness,200,{ caller:outsider })
+  const { value:workflow } = await request(workflows,201,{ caller,body:flow('onboarding',[]) })
+  t.after(() => db.tx('t_beta',c => c.query('DELETE FROM pcx.business_workflow WHERE workflow_id=$1',
+    [workflow.workflow_id]),'app'))
+  const empty = await read()
+  assert.equal(policy(empty).ready,false)
+  await request(workflows + '/' + workflow.workflow_id + '/nodes',200,{ caller,method:'PUT',
+    body:{ version_no:workflow.version_no,nodes:[step('different')] } })
+  const configured = await read()
+  assert.equal(configured.ready_count,empty.ready_count + 1)
+  assert.equal(policy(configured).count,1)
+  assert.match(policy(configured).status_text,/默认.*L3/)
+  assert.deepEqual(await read(),configured)
+  assert.deepEqual((await request(boundaries,200,{ caller })).value.policies,[])
+  assert.deepEqual((await request(readiness,200,{ caller:outsider })).value,alpha.value)
+})
+
+test('R13 preview blocks unclassified numbers and still rejects credential-like JSON keys', async () => {
+  const preview = payload => ({ caller:beta,body:{ payload } })
+  const { value } = await request(boundaries + '/preview',200,preview({ bid:88000 }))
+  assert.equal(value.detected_level,'L3_CONFIDENTIAL')
+  assert.equal(value.blocked,true)
+  assert.equal(value.recipient_preview.payload.bid,'[已脱敏:L3]')
+  const denied = await request(boundaries + '/preview',400,preview({ public_sku:'A100',secret_bid:88000 }))
+  assert.equal(denied.value.code,'secret_field_forbidden')
+  assert.doesNotMatch(denied.text,/88000/)
+})
+
 test('R9 readiness reflects six live tenant counts, simulation limits and next actions', async () => {
   const read = async caller => (await request(readiness,200,{ caller })).value
   const baseline = await read(beta), alpha = await read(outsider)

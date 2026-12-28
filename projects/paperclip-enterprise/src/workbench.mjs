@@ -173,8 +173,12 @@ const checks = [
 
 export function readinessScore(counts) {
   const items = checks.map(([key,label,action_view,fix_hint,action_label]) => {
-    const count = counts[key], ready = count > 0
-    return { key,label,ready,count,status_text:ready ? '已就绪' : '待配置',fix_hint,action_view,action_label }
+    // A runnable workflow enforces its node limits and the built-in L3 fallback
+    // even when its tenant has never saved a scoped policy.
+    const builtIn = key === 'data_boundary' && !counts[key] && counts.default_boundary
+    const count = builtIn ? 1 : counts[key], ready = count > 0
+    const status_text = builtIn ? '默认策略已启用，未分类按 L3 机密处理' : ready ? '已就绪' : '待配置'
+    return { key,label,ready,count,status_text,fix_hint,action_view,action_label }
   })
   const ready_count = items.filter(item => item.ready).length
   return { ready_count,total_count:items.length,score_percent:Math.round(100 * ready_count / items.length),items,
@@ -188,6 +192,8 @@ export async function onboardingReadiness(c, { tenant_id }) {
     (SELECT count(*)::int FROM pcx.enterprise_agent WHERE tenant_id=$1) AS agent,
     (SELECT count(*)::int FROM pcx.channel_connector WHERE tenant_id=$1) AS connector,
     (SELECT count(*)::int FROM pcx.data_boundary_policy WHERE tenant_id=$1) AS data_boundary,
+    EXISTS (SELECT 1 FROM pcx.business_workflow w JOIN pcx.workflow_version v USING (tenant_id,workflow_id,version_no)
+      WHERE w.tenant_id=$1 AND w.status='active' AND jsonb_array_length(v.nodes_snapshot_json)>0) AS default_boundary,
     (SELECT count(*)::int FROM pcx.business_workflow WHERE tenant_id=$1) AS workflow`,[tenant_id])
   return ok(readinessScore(counts))
 }
