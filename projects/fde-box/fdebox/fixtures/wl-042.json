@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "dataset": "synthetic",
+  "case_id": "WL-042",
+  "authorization": {
+    "reference": "DEMO-GRANT-042",
+    "authorized_by": "合成资料负责人",
+    "case_id": "WL-042",
+    "scopes": ["documents", "events", "rules"],
+    "valid_until": "2099-12-31T23:59:59+08:00"
+  },
+  "rules": {
+    "version": "DEMO-R2",
+    "required": [
+      {"kind": "equipment", "version": "RevB", "required_fields": ["project", "flow"], "equals": {"project": "WL-042", "flow": "12.5 m³/h"}},
+      {"kind": "signoff", "version": "Rev1", "required_fields": ["project", "reviewer"], "equals": {"project": "WL-042"}}
+    ]
+  },
+  "documents": [
+    {"kind": "equipment", "version": "RevA", "source": "合成材料目录/历史设备表", "text": "project: WL-042\nflow: 11 m³/h\n"},
+    {"kind": "equipment", "version": "RevB", "source": "合成材料目录/适用设备表", "text": "project: WL-042\nflow: 12.5 m³/h\n"},
+    {"kind": "signoff", "version": "Rev1", "source": "合成材料目录/签字材料", "text": "project: WL-042\nreviewer: 演示复核员\n"}
+  ],
+  "events": [
+    {"source": "DEMO-OA", "event_id": "E01", "case_id": "WL-042", "activity": "submitted", "occurred_at": "2026-11-03T08:00:00+08:00"},
+    {"source": "DEMO-OA", "event_id": "E02", "case_id": "WL-042", "activity": "returned", "occurred_at": "2026-11-03T09:00:00+08:00"},
+    {"source": "DEMO-OA", "event_id": "E03", "case_id": "WL-042", "activity": "supplemented", "occurred_at": "2026-11-04T13:00:00+08:00"},
+    {"source": "DEMO-OA", "event_id": "E04", "case_id": "WL-042", "activity": "accepted", "occurred_at": "2026-11-04T15:00:00+08:00"}
+  ]
+}
