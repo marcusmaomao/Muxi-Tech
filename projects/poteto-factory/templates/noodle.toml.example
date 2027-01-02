@@ -1,0 +1,13 @@
+# Copy to the target repository root as .noodle.toml.
+# Keep supervised mode until a human has reviewed merge results.
+# Official field reference:
+# https://raw.githubusercontent.com/poteto/noodle/main/.agents/skills/noodle/references/configuration.md
+
+mode = "supervised"
+
+[routing.defaults]
+provider = "codex"
+# model = "gpt-5.4"  # set this to a model your Codex subscription can actually run
+
+[skills]
+paths = [".agents/skills"]
