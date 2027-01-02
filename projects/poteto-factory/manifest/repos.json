@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "verified_at": "2027-01-02",
+  "verified_by": "GitHub API, raw repository files, HTTP status, and official install docs",
+  "pipeline": [
+    "how",
+    "pstack",
+    "noodle",
+    "verification-skill-example",
+    "playwright",
+    "bombadil",
+    "brainmaxxing"
+  ],
+  "corrections": [
+    {
+      "listed_as": "poteto/brainma",
+      "listed_url": "https://github.com/poteto/brainma",
+      "http_status": 404,
+      "resolved_as": "poteto/brainmaxxing",
+      "resolved_url": "https://github.com/poteto/brainmaxxing",
+      "note": "The original seventh link was truncated. GitHub returned HTTP 404 for poteto/brainma. The verified repository is poteto/brainmaxxing."
+    }
+  ],
+  "repos": [
+    {
+      "name": "poteto/how",
+      "url": "https://github.com/poteto/how",
+      "category": "architecture-explanation",
+      "license": "MIT",
+      "install_method": "Import as a Cursor plugin or skill. Already bundled in pstack as /how, so a separate install is unnecessary after pstack is added.",
+      "role": "Step 1: explain and critique existing architecture before overnight work starts.",
+      "cli": false
+    },
+    {
+      "name": "cursor/plugins/pstack",
+      "url": "https://github.com/cursor/plugins/tree/main/pstack",
+      "category": "methodology-plugin",
+      "license": "MIT",
+      "install_method": "Cursor: /add-plugin pstack. Claude Code: /plugin marketplace add cursor/plugins && /plugin install pstack@cursor-plugins. Then run /setup-pstack.",
+      "role": "Step 2: poteto-mode playbooks, principles, and verification skills that govern how agents work.",
+      "cli": false,
+      "plugin_version": "0.15.51"
+    },
+    {
+      "name": "poteto/noodle",
+      "url": "https://github.com/poteto/noodle",
+      "category": "orchestrator",
+      "license": "MIT",
+      "install_method": "macOS: brew install poteto/tap/noodle. Linux: download the matching GitHub Release tarball and place noodle on PATH. Then add .noodle.toml and .agents/skills/noodle/ in the target project.",
+      "role": "Step 3: unattended scheduling, isolated Git worktrees, and dispatch of coding agents.",
+      "cli": true,
+      "latest_release": "v0.1.5"
+    },
+    {
+      "name": "poteto/verification-skill-example",
+      "url": "https://github.com/poteto/verification-skill-example",
+      "category": "verification-template",
+      "license": null,
+      "license_note": "GitHub API reports no declared license. Use as a structural reference only; do not vendor the Atlas sample.",
+      "install_method": "Copy the project-local skill shape into .cursor/skills/verify-<app>/ and rewrite the feature map for the target app. Starter files live in templates/verify-app/.",
+      "role": "Step 4a: behavior-level feature map and evidence bar for deterministic verification.",
+      "cli": false
+    },
+    {
+      "name": "microsoft/playwright",
+      "url": "https://github.com/microsoft/playwright",
+      "category": "browser-automation",
+      "license": "Apache-2.0",
+      "install_method": "Project tests: npm init playwright@latest. Agent CLI: npm install -g @playwright/cli@latest, then playwright-cli --version. Optional MCP: npx @playwright/mcp@latest.",
+      "role": "Step 4b: drive the UI, capture screenshots, traces, and recordings as proof.",
+      "cli": true,
+      "agent_cli_package": "@playwright/cli",
+      "agent_cli_bin": "playwright-cli"
+    },
+    {
+      "name": "antithesishq/bombadil",
+      "url": "https://github.com/antithesishq/bombadil",
+      "category": "property-based-ui-testing",
+      "license": "MIT",
+      "install_method": "Download the matching GitHub Release binary onto PATH, or npm install -g @antithesishq/bombadil. Then run bombadil skill setup.",
+      "role": "Step 4c: autonomous UI exploration against properties, with replayable traces.",
+      "cli": true,
+      "latest_release": "v0.9.0"
+    },
+    {
+      "name": "poteto/brainmaxxing",
+      "url": "https://github.com/poteto/brainmaxxing",
+      "category": "persistent-memory",
+      "license": "MIT",
+      "install_method": "Copy brain/, .agents/skills/, and .claude/hooks/ into the target project, then merge .claude/settings.json and CLAUDE.md. A starter index lives in templates/brain/index.md.",
+      "role": "Step 5: persist lessons overnight and feed them back into skills and principles.",
+      "cli": false,
+      "replaces_truncated_name": "poteto/brainma"
+    }
+  ]
+}
